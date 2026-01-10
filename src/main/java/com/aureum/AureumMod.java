@@ -1,7 +1,10 @@
 package com.aureum;
 
 import com.aureum.config.AureumConfig;
+import com.aureum.config.HardwareDetector;
+import com.aureum.config.ProfileManager;
 import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.common.event.FMLPostInitializationEvent;
 import net.minecraftforge.fml.common.event.FMLPreInitializationEvent;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -22,6 +25,8 @@ public final class AureumMod {
     public static final Logger LOGGER = LogManager.getLogger("Aureum");
 
     private static AureumConfig config;
+    private static HardwareDetector.HardwareReport hardwareReport;
+    private static ProfileManager.ResolvedProfile resolvedProfile;
 
     @Mod.EventHandler
     public void onPreInit(FMLPreInitializationEvent event) {
@@ -30,10 +35,44 @@ public final class AureumMod {
         LOGGER.info("Aureum pre-initialized. Config loaded from {}", configPath);
     }
 
+    @Mod.EventHandler
+    public void onPostInit(FMLPostInitializationEvent event) {
+        if (hardwareReport == null) {
+            inspectHardwareOnRenderThread();
+        }
+    }
+
+    public static void inspectHardwareOnRenderThread() {
+        if (hardwareReport != null) {
+            return;
+        }
+        if (config == null) {
+            config = AureumConfig.defaults();
+        }
+        hardwareReport = HardwareDetector.detect();
+        resolvedProfile = ProfileManager.resolve(config, hardwareReport);
+        LOGGER.info("Hardware detected: {} | GL {}.{} | MDI={} | Storage={} | DrawParams={} | Profile={}",
+                hardwareReport.gpuRenderer(),
+                hardwareReport.glMajor(),
+                hardwareReport.glMinor(),
+                hardwareReport.supportsMultiDrawIndirect(),
+                hardwareReport.supportsBufferStorage(),
+                hardwareReport.supportsShaderDrawParameters(),
+                resolvedProfile.profile());
+    }
+
     public static AureumConfig getConfig() {
         if (config == null) {
             config = AureumConfig.defaults();
         }
         return config;
+    }
+
+    public static HardwareDetector.HardwareReport getHardwareReport() {
+        return hardwareReport;
+    }
+
+    public static ProfileManager.ResolvedProfile getResolvedProfile() {
+        return resolvedProfile;
     }
 }
