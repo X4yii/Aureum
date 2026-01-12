@@ -1,0 +1,16 @@
+{
+  "required": true,
+  "minVersion": "0.8.5",
+  "package": "com.aureum.mixin",
+  "refmap": "mixins.aureum.refmap.json",
+  "compatibilityLevel": "JAVA_8",
+  "target": "@env(DEFAULT)",
+  "plugin": "com.aureum.mixin.AureumMixinPlugin",
+  "client": [
+    "client.MixinMinecraft"
+  ],
+  "mixins": [],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
