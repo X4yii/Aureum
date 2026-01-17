@@ -3,7 +3,10 @@ package com.aureum;
 import com.aureum.config.AureumConfig;
 import com.aureum.config.HardwareDetector;
 import com.aureum.config.ProfileManager;
+import com.aureum.debug.AureumF3Overlay;
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 import net.minecraftforge.fml.common.event.FMLPostInitializationEvent;
 import net.minecraftforge.fml.common.event.FMLPreInitializationEvent;
 import org.apache.logging.log4j.LogManager;
@@ -33,6 +36,14 @@ public final class AureumMod {
         Path configPath = event.getModConfigurationDirectory().toPath().resolve("aureum.json");
         config = AureumConfig.loadOrCreate(configPath);
         LOGGER.info("Aureum pre-initialized. Config loaded from {}", configPath);
+    }
+
+    @Mod.EventHandler
+    public void onInit(FMLInitializationEvent event) {
+        if (config == null) {
+            config = AureumConfig.defaults();
+        }
+        MinecraftForge.EVENT_BUS.register(new AureumF3Overlay());
     }
 
     @Mod.EventHandler
