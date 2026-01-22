@@ -59,12 +59,16 @@ cleanroom {
         client {
             configure {
                 username = minecraft_username
+                args '--mixin', 'mixins.aureum.json'
                 jvmArgs extra_jvm_args.tokenize()
+                jvmArgs = jvmArgs + '-Xmx1500M'
             }
         }
         server {
             configure {
+                args '--mixin', 'mixins.aureum.json'
                 jvmArgs extra_jvm_args.tokenize()
+                jvmArgs = jvmArgs + '-Xmx1500M'
             }
         }
     }
