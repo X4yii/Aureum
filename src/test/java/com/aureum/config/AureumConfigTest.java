@@ -21,6 +21,16 @@ class AureumConfigTest {
         cfg.sanitize();
         assertEquals(64, cfg.maxDynamicLights);
         assertEquals(0, cfg.unfocusedMaxFps);
+        assertEquals(AureumConfig.CURRENT_CONFIG_VERSION, cfg.configVersion);
+    }
+
+    @Test
+    void invalidConfigIsBackedUpAndReplacedWithDefaults(@TempDir Path tempDir) throws Exception {
+        Path cfgPath = tempDir.resolve("aureum.json");
+        java.nio.file.Files.writeString(cfgPath, "{ not valid json");
+        AureumConfig cfg = AureumConfig.loadOrCreate(cfgPath);
+        assertEquals(AureumConfig.ProfileMode.AUTO, cfg.profile);
+        assertTrue(java.nio.file.Files.exists(tempDir.resolve("aureum.json.bak")));
     }
 
     @Test

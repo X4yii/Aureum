@@ -29,7 +29,7 @@ public final class ProfileManager {
 
         int cores = Math.max(2, hw.logicalCores());
         int defaultThreads = switch (selected) {
-            case ULTRA_LITE -> Math.min(2, Math.max(1, cores / 2));
+            case ULTRA_LITE -> hw.supportsModernGL45Backend() ? Math.max(2, Math.min(4, cores / 2)) : Math.min(2, Math.max(1, cores / 2));
             case BALANCED -> Math.max(2, cores - 2);
             case HIGH_THROUGHPUT -> Math.max(2, cores - 1);
         };

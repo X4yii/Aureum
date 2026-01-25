@@ -8,12 +8,15 @@ import org.apache.logging.log4j.Logger;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 
 public final class AureumConfig {
     private static final Logger LOGGER = LogManager.getLogger("Aureum/Config");
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    public static final int CURRENT_CONFIG_VERSION = 1;
 
     public enum ProfileMode {
         AUTO,
@@ -28,9 +31,9 @@ public final class AureumConfig {
         FRAGMENT
     }
 
+    public int configVersion = CURRENT_CONFIG_VERSION;
     public ProfileMode profile = ProfileMode.AUTO;
 
-    // Feature flags por subsistema
     public boolean enableChunkRenderer = true;
     public boolean enableImmediateBatching = true;
     public boolean enableSmartAnimations = true;
@@ -39,17 +42,14 @@ public final class AureumConfig {
     public boolean enableCem = true;
     public boolean enableF3Overlay = true;
 
-    // Luces dinámicas en GPU (UBO)
     public DynamicLightMode dynamicLightMode = DynamicLightMode.VERTEX;
     public int maxDynamicLights = 32;
 
-    // Dynamic FPS configurable
     public boolean enableDynamicFps = true;
     public int unfocusedMaxFps = 15;
     public int minimizedMaxFps = 5;
     public boolean pauseAnimationsWhenUnfocused = true;
 
-    // Concurrencia (0 = automático según perfil)
     public int meshingThreadsOverride = 0;
 
     public static AureumConfig defaults() {
@@ -65,7 +65,12 @@ public final class AureumConfig {
                     return loaded;
                 }
             } catch (Exception e) {
-                LOGGER.warn("Failed to parse Aureum config at {}, falling back to defaults", path, e);
+                LOGGER.warn("Failed to parse Aureum config at {}, backing up to .bak and falling back to defaults", path, e);
+                try {
+                    Path backup = path.resolveSibling(path.getFileName() + ".bak");
+                    Files.copy(path, backup, StandardCopyOption.REPLACE_EXISTING);
+                } catch (IOException ignored) {
+                }
             }
         }
         AureumConfig cfg = defaults();
@@ -79,8 +84,14 @@ public final class AureumConfig {
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            try (Writer writer = Files.newBufferedWriter(path)) {
+            Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
+            try (Writer writer = Files.newBufferedWriter(tmp)) {
                 GSON.toJson(this, writer);
+            }
+            try {
+                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException ignored) {
+                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
             }
         } catch (IOException e) {
             LOGGER.warn("Failed to save Aureum config to {}", path, e);
@@ -88,6 +99,9 @@ public final class AureumConfig {
     }
 
     public void sanitize() {
+        if (configVersion <= 0) {
+            configVersion = CURRENT_CONFIG_VERSION;
+        }
         if (profile == null) {
             profile = ProfileMode.AUTO;
         }
