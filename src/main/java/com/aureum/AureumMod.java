@@ -3,7 +3,9 @@ package com.aureum;
 import com.aureum.config.AureumConfig;
 import com.aureum.config.HardwareDetector;
 import com.aureum.config.ProfileManager;
+import com.aureum.core.memory.OffHeapArenaManager;
 import com.aureum.debug.AureumF3Overlay;
+import com.aureum.engine.AureumWorldRenderer;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.common.event.FMLInitializationEvent;
@@ -30,11 +32,19 @@ public final class AureumMod {
     private static AureumConfig config;
     private static HardwareDetector.HardwareReport hardwareReport;
     private static ProfileManager.ResolvedProfile resolvedProfile;
+    private static OffHeapArenaManager offHeapArenaManager;
 
     @Mod.EventHandler
     public void onPreInit(FMLPreInitializationEvent event) {
         Path configPath = event.getModConfigurationDirectory().toPath().resolve("aureum.json");
         config = AureumConfig.loadOrCreate(configPath);
+        offHeapArenaManager = new OffHeapArenaManager();
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            AureumWorldRenderer.getInstance().shutdown();
+            if (offHeapArenaManager != null) {
+                offHeapArenaManager.close();
+            }
+        }, "Aureum-Shutdown"));
         LOGGER.info("Aureum pre-initialized. Config loaded from {}", configPath);
     }
 
@@ -70,6 +80,20 @@ public final class AureumMod {
                 hardwareReport.supportsBufferStorage(),
                 hardwareReport.supportsShaderDrawParameters(),
                 resolvedProfile.profile());
+        if (!resolvedProfile.modernBackendActive()) {
+            LOGGER.warn("Aureum GL 4.5 MDI disabled (GL {}.{}, MDI={}, Storage={}, DrawParams={}); using vanilla renderer.",
+                    hardwareReport.glMajor(),
+                    hardwareReport.glMinor(),
+                    hardwareReport.supportsMultiDrawIndirect(),
+                    hardwareReport.supportsBufferStorage(),
+                    hardwareReport.supportsShaderDrawParameters());
+        }
+    }
+
+    public static void setEarlyConfig(AureumConfig early) {
+        if (config == null && early != null) {
+            config = early;
+        }
     }
 
     public static AureumConfig getConfig() {
@@ -85,5 +109,9 @@ public final class AureumMod {
 
     public static ProfileManager.ResolvedProfile getResolvedProfile() {
         return resolvedProfile;
+    }
+
+    public static OffHeapArenaManager getOffHeapArenaManager() {
+        return offHeapArenaManager;
     }
 }
