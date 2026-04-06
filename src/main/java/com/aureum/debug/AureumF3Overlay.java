@@ -3,6 +3,9 @@ package com.aureum.debug;
 import com.aureum.AureumMod;
 import com.aureum.config.HardwareDetector;
 import com.aureum.config.ProfileManager;
+import com.aureum.core.memory.OffHeapArenaManager;
+import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.engine.backend.ChunkRenderBackend;
 import net.minecraft.client.Minecraft;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
@@ -35,11 +38,15 @@ public final class AureumF3Overlay {
 
         HardwareDetector.HardwareReport hw = AureumMod.getHardwareReport();
         ProfileManager.ResolvedProfile profile = AureumMod.getResolvedProfile();
+        OffHeapArenaManager arena = AureumMod.getOffHeapArenaManager();
+        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
 
         event.getRight().add("");
         event.getRight().add("[Aureum] v" + AureumMod.VERSION);
         if (hw != null && profile != null) {
-            String backend = profile.modernBackendActive() ? "GL 4.5 MDI (Target)" : "Legacy Fallback (Pending GL33)";
+            String backend = renderer.isActive()
+                    ? "GL 4.5 MDI (Active)"
+                    : (profile.modernBackendActive() ? "GL 4.5 MDI (Idle)" : "Vanilla Fallback (Pending GL33)");
             event.getRight().add("Backend: " + backend + " | Profile: " + profile.profile());
             event.getRight().add(String.format("GPU: %s (GL %d.%d)", hw.gpuRenderer(), hw.glMajor(), hw.glMinor()));
             event.getRight().add(String.format("Caps: MDI=%s Storage=%s DrawParams=%s",
@@ -48,6 +55,25 @@ public final class AureumF3Overlay {
                     profile.meshingThreads(), profile.vramBudgetMb()));
         } else {
             event.getRight().add("HardwareDetector: awaiting render thread");
+        }
+
+        if (renderer.isActive()) {
+            ChunkRenderBackend.BackendStats stats = renderer.getBackendStats();
+            event.getRight().add(String.format("MDI Calls: %d | Regions: %d | Sections: %d (%d vis)",
+                    stats.lastFrameDrawCalls(), stats.activeRegions(), stats.activeSections(), stats.visibleSections()));
+            event.getRight().add(String.format("VRAM: %d KB | Built: %d | Fallback: %d",
+                    stats.usedVramBytes() / 1024L, renderer.getBuiltSectionsTotal(), renderer.getFallbackBlockCount()));
+            if (stats.droppedCommands() > 0 || stats.failedAllocations() > 0 || stats.staleSectionsDiscarded() > 0) {
+                event.getRight().add(String.format("Drops: %d | AllocFail: %d | Stale: %d",
+                        stats.droppedCommands(), stats.failedAllocations(), stats.staleSectionsDiscarded()));
+            }
+        }
+
+        if (arena != null) {
+            event.getRight().add(String.format("Off-Heap: %d KB used / %d KB alloc (%d slabs)",
+                    arena.getInUseBytes() / 1024L,
+                    arena.getTotalAllocatedBytes() / 1024L,
+                    arena.getSlabCount()));
         }
 
         if (sampleCount > 0) {
