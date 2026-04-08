@@ -6,12 +6,19 @@ import org.objectweb.asm.tree.ClassNode;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.List;
 import java.util.Set;
 
 public final class AureumMixinPlugin implements IMixinConfigPlugin {
+    private AureumConfig earlyConfig;
+
     @Override
     public void onLoad(String mixinPackage) {
+        Path cfgPath = Paths.get("config", "aureum.json");
+        earlyConfig = AureumConfig.loadOrCreate(cfgPath);
+        AureumMod.setEarlyConfig(earlyConfig);
     }
 
     @Override
@@ -21,11 +28,8 @@ public final class AureumMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        AureumConfig cfg = AureumMod.getConfig();
-        if (mixinClassName.endsWith("MixinFontRenderer")) {
-            return cfg.enableImmediateBatching;
-        }
-        if (mixinClassName.endsWith("MixinParticleManager")) {
+        AureumConfig cfg = earlyConfig != null ? earlyConfig : AureumMod.getConfig();
+        if (mixinClassName.endsWith("MixinRenderGlobal") || mixinClassName.endsWith("MixinWorldClient")) {
             return cfg.enableChunkRenderer;
         }
         return true;

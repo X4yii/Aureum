@@ -7,7 +7,9 @@
   "target": "@env(DEFAULT)",
   "plugin": "com.aureum.mixin.AureumMixinPlugin",
   "client": [
-    "client.MixinMinecraft"
+    "client.MixinMinecraft",
+    "client.MixinRenderGlobal",
+    "client.MixinWorldClient"
   ],
   "mixins": [],
   "injectors": {
