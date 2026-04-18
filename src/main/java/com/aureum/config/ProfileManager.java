@@ -29,9 +29,9 @@ public final class ProfileManager {
 
         int cores = Math.max(2, hw.logicalCores());
         int defaultThreads = switch (selected) {
-            case ULTRA_LITE -> hw.supportsModernGL45Backend() ? Math.max(2, Math.min(4, cores / 2)) : Math.min(2, Math.max(1, cores / 2));
+            case ULTRA_LITE -> hw.supportsModernMdiBackend() ? Math.max(2, cores / 2) : Math.min(2, Math.max(1, cores / 2));
             case BALANCED -> Math.max(2, cores - 2);
-            case HIGH_THROUGHPUT -> Math.max(2, cores - 1);
+            case HIGH_THROUGHPUT -> cores <= 4 ? 2 : Math.max(2, cores - 1);
         };
         int threads = config.meshingThreadsOverride > 0 ? config.meshingThreadsOverride : defaultThreads;
 
@@ -52,12 +52,12 @@ public final class ProfileManager {
                 threads,
                 vramBudgetMb,
                 dynamicLights,
-                hw.supportsModernGL45Backend()
+                hw.supportsModernMdiBackend()
         );
     }
 
     private static ActiveProfile autoSelect(HardwareDetector.HardwareReport hw) {
-        if (!hw.supportsModernGL45Backend() || hw.logicalCores() <= 4 || hw.maxHeapMb() <= 3072) {
+        if (!hw.supportsModernMdiBackend() || hw.logicalCores() <= 4 || hw.maxHeapMb() <= 3072) {
             return hw.isLikelyIntegratedGpu() ? ActiveProfile.ULTRA_LITE : ActiveProfile.BALANCED;
         }
         if (hw.logicalCores() >= 8 && !hw.isLikelyIntegratedGpu()) {

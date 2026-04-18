@@ -18,9 +18,10 @@ public final class HardwareDetector {
             boolean supportsShaderDrawParameters,
             boolean supportsDirectStateAccess
     ) {
-        public boolean supportsModernGL45Backend() {
-            return (glMajor > 4 || (glMajor == 4 && glMinor >= 5)
-                    || (glMajor == 4 && glMinor >= 3 && supportsBufferStorage && supportsMultiDrawIndirect))
+        public boolean supportsModernMdiBackend() {
+            return (glMajor > 4 || (glMajor == 4 && glMinor >= 3))
+                    && supportsBufferStorage
+                    && supportsMultiDrawIndirect
                     && supportsShaderDrawParameters;
         }
 

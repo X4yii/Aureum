@@ -1,22 +1,41 @@
 package com.aureum.config;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
+import com.aureum.engine.EngineConstants;
+import net.minecraftforge.common.config.Configuration;
 
-import java.io.IOException;
-import java.io.Reader;
-import java.io.Writer;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.util.Locale;
 
+/**
+ * Forge Configuration-backed settings for Aureum (config/aureum.cfg).
+ */
 public final class AureumConfig {
-    private static final Logger LOGGER = LogManager.getLogger("Aureum/Config");
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    public static final int CURRENT_CONFIG_VERSION = 1;
+    public static final String CAT_ENGINE = "engine";
+    public static final String CAT_QUALITY = "quality";
+    public static final String CAT_POWER = "power";
+    public static final String CAT_EXTRA = "extra";
+    public static final String CAT_FEATURES = "features";
+
+    public static final int MIN_DYNAMIC_LIGHTS = 0;
+    public static final int MAX_DYNAMIC_LIGHTS = EngineConstants.MAX_DYNAMIC_LIGHTS;
+    public static final int MIN_UNFOCUSED_FPS = 0;
+    public static final int MAX_UNFOCUSED_FPS = 240;
+    public static final int MIN_MINIMIZED_FPS = 0;
+    public static final int MAX_MINIMIZED_FPS = 60;
+    public static final int MIN_MESHING_THREADS = 0;
+    public static final int MAX_MESHING_THREADS = 32;
+    public static final int MIN_FOG_START_CHUNKS = 0;
+    public static final int MAX_FOG_START_CHUNKS = EngineConstants.MAX_RENDER_DISTANCE;
+    public static final float MIN_FOG_DENSITY = 0.1f;
+    public static final float MAX_FOG_DENSITY = 3.0f;
+    public static final float MIN_ZOOM_DIVISOR = 1.5f;
+    public static final float MAX_ZOOM_DIVISOR = 12.0f;
+
+    public enum FpsDisplayMode {
+        OFF,
+        SIMPLE,
+        ADVANCED
+    }
 
     public enum ProfileMode {
         AUTO,
@@ -27,28 +46,44 @@ public final class AureumConfig {
 
     public enum DynamicLightMode {
         OFF,
-        VERTEX,
-        FRAGMENT
+        FAST,
+        REALTIME
     }
 
-    public int configVersion = CURRENT_CONFIG_VERSION;
     public ProfileMode profile = ProfileMode.AUTO;
 
     public boolean enableChunkRenderer = true;
     public boolean enableImmediateBatching = true;
     public boolean enableSmartAnimations = true;
+    public boolean enableFastParticles = true;
+    public boolean enableFastClouds = true;
+    public boolean enableFastWeather = true;
+    public boolean enableCustomFog = true;
+    public int fogStartChunks = 0;
+    public float fogDensity = 1.0f;
+    public boolean enableAtmosphericFog = true;
+    public boolean enableF3Overlay = true;
+
+    // Reserved placeholders for future phases
     public boolean enableCtm = true;
     public boolean enableCustomSky = true;
     public boolean enableCem = true;
-    public boolean enableF3Overlay = true;
 
-    public DynamicLightMode dynamicLightMode = DynamicLightMode.VERTEX;
+    public DynamicLightMode dynamicLightMode = DynamicLightMode.REALTIME;
     public int maxDynamicLights = 32;
 
     public boolean enableDynamicFps = true;
     public int unfocusedMaxFps = 15;
     public int minimizedMaxFps = 5;
     public boolean pauseAnimationsWhenUnfocused = true;
+
+    public FpsDisplayMode fpsDisplayMode = FpsDisplayMode.OFF;
+    public boolean enableZoom = true;
+    public float zoomDivisor = 4.0f;
+    public boolean zoomSmooth = true;
+    public boolean zoomScroll = true;
+    public boolean zoomCinematic = true;
+    public boolean zoomHideHand = true;
 
     public int meshingThreadsOverride = 0;
 
@@ -57,60 +92,229 @@ public final class AureumConfig {
     }
 
     public static AureumConfig loadOrCreate(Path path) {
-        if (Files.exists(path)) {
-            try (Reader reader = Files.newBufferedReader(path)) {
-                AureumConfig loaded = GSON.fromJson(reader, AureumConfig.class);
-                if (loaded != null) {
-                    loaded.sanitize();
-                    return loaded;
-                }
-            } catch (Exception e) {
-                LOGGER.warn("Failed to parse Aureum config at {}, backing up to .bak and falling back to defaults", path, e);
-                try {
-                    Path backup = path.resolveSibling(path.getFileName() + ".bak");
-                    Files.copy(path, backup, StandardCopyOption.REPLACE_EXISTING);
-                } catch (IOException ignored) {
-                }
-            }
+        AureumConfig cfg = new AureumConfig();
+        Configuration forge = new Configuration(path.toFile());
+        forge.load();
+        cfg.syncFromForge(forge);
+        cfg.sanitize();
+        if (forge.hasChanged()) {
+            forge.save();
         }
-        AureumConfig cfg = defaults();
-        cfg.save(path);
         return cfg;
     }
 
     public void save(Path path) {
-        try {
-            Path parent = path.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
-            Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
-            try (Writer writer = Files.newBufferedWriter(tmp)) {
-                GSON.toJson(this, writer);
-            }
-            try {
-                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException ignored) {
-                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (IOException e) {
-            LOGGER.warn("Failed to save Aureum config to {}", path, e);
-        }
+        sanitize();
+        Configuration forge = new Configuration(path.toFile());
+        forge.load();
+        writeToForge(forge);
+        forge.save();
+    }
+
+    public void resetToDefaults() {
+        AureumConfig def = defaults();
+        this.profile = def.profile;
+        this.enableChunkRenderer = def.enableChunkRenderer;
+        this.enableImmediateBatching = def.enableImmediateBatching;
+        this.enableSmartAnimations = def.enableSmartAnimations;
+        this.enableFastParticles = def.enableFastParticles;
+        this.enableFastClouds = def.enableFastClouds;
+        this.enableFastWeather = def.enableFastWeather;
+        this.enableCustomFog = def.enableCustomFog;
+        this.fogStartChunks = def.fogStartChunks;
+        this.fogDensity = def.fogDensity;
+        this.enableAtmosphericFog = def.enableAtmosphericFog;
+        this.enableF3Overlay = def.enableF3Overlay;
+        this.enableCtm = def.enableCtm;
+        this.enableCustomSky = def.enableCustomSky;
+        this.enableCem = def.enableCem;
+        this.dynamicLightMode = def.dynamicLightMode;
+        this.maxDynamicLights = def.maxDynamicLights;
+        this.enableDynamicFps = def.enableDynamicFps;
+        this.unfocusedMaxFps = def.unfocusedMaxFps;
+        this.minimizedMaxFps = def.minimizedMaxFps;
+        this.pauseAnimationsWhenUnfocused = def.pauseAnimationsWhenUnfocused;
+        this.fpsDisplayMode = def.fpsDisplayMode;
+        this.enableZoom = def.enableZoom;
+        this.zoomDivisor = def.zoomDivisor;
+        this.zoomSmooth = def.zoomSmooth;
+        this.zoomScroll = def.zoomScroll;
+        this.zoomCinematic = def.zoomCinematic;
+        this.zoomHideHand = def.zoomHideHand;
+        this.meshingThreadsOverride = def.meshingThreadsOverride;
     }
 
     public void sanitize() {
-        if (configVersion <= 0) {
-            configVersion = CURRENT_CONFIG_VERSION;
-        }
         if (profile == null) {
             profile = ProfileMode.AUTO;
         }
         if (dynamicLightMode == null) {
-            dynamicLightMode = DynamicLightMode.VERTEX;
+            dynamicLightMode = DynamicLightMode.REALTIME;
         }
-        maxDynamicLights = Math.max(0, Math.min(64, maxDynamicLights));
-        unfocusedMaxFps = Math.max(0, Math.min(240, unfocusedMaxFps));
-        minimizedMaxFps = Math.max(0, Math.min(60, minimizedMaxFps));
-        meshingThreadsOverride = Math.max(0, Math.min(32, meshingThreadsOverride));
+        if (fpsDisplayMode == null) {
+            fpsDisplayMode = FpsDisplayMode.OFF;
+        }
+        maxDynamicLights = Math.max(MIN_DYNAMIC_LIGHTS, Math.min(MAX_DYNAMIC_LIGHTS, maxDynamicLights));
+        unfocusedMaxFps = Math.max(MIN_UNFOCUSED_FPS, Math.min(MAX_UNFOCUSED_FPS, unfocusedMaxFps));
+        minimizedMaxFps = Math.max(MIN_MINIMIZED_FPS, Math.min(MAX_MINIMIZED_FPS, minimizedMaxFps));
+        meshingThreadsOverride = Math.max(MIN_MESHING_THREADS, Math.min(MAX_MESHING_THREADS, meshingThreadsOverride));
+        fogStartChunks = Math.max(MIN_FOG_START_CHUNKS, Math.min(MAX_FOG_START_CHUNKS, fogStartChunks));
+        if (Float.isNaN(fogDensity) || Float.isInfinite(fogDensity)) {
+            fogDensity = 1.0f;
+        }
+        fogDensity = Math.max(MIN_FOG_DENSITY, Math.min(MAX_FOG_DENSITY, fogDensity));
+        if (Float.isNaN(zoomDivisor) || Float.isInfinite(zoomDivisor)) {
+            zoomDivisor = 4.0f;
+        }
+        zoomDivisor = Math.max(MIN_ZOOM_DIVISOR, Math.min(MAX_ZOOM_DIVISOR, zoomDivisor));
+    }
+
+    private void syncFromForge(Configuration forge) {
+        String profileRaw = forge.getString(
+                "profile", CAT_ENGINE, profile.name(),
+                "Hardware tuning profile: AUTO, ULTRA_LITE, BALANCED, HIGH_THROUGHPUT",
+                new String[]{"AUTO", "ULTRA_LITE", "BALANCED", "HIGH_THROUGHPUT"});
+        profile = parseEnum(ProfileMode.class, profileRaw, ProfileMode.AUTO);
+
+        enableChunkRenderer = forge.getBoolean(
+                "enableChunkRenderer", CAT_ENGINE, enableChunkRenderer,
+                "Replaces vanilla chunk renderer with GL 4.5 Multi-Draw Indirect.");
+        meshingThreadsOverride = forge.getInt(
+                "meshingThreadsOverride", CAT_ENGINE, meshingThreadsOverride, MIN_MESHING_THREADS, MAX_MESHING_THREADS,
+                "Async chunk meshing worker threads (0 = Auto).");
+        enableImmediateBatching = forge.getBoolean(
+                "enableImmediateBatching", CAT_ENGINE, enableImmediateBatching,
+                "Groups FastTESRs and sorts entities by class.");
+        enableSmartAnimations = forge.getBoolean(
+                "enableSmartAnimations", CAT_ENGINE, enableSmartAnimations,
+                "Pauses animated block textures outside frustum and occlusion culling.");
+        enableFastParticles = forge.getBoolean(
+                "enableFastParticles", CAT_ENGINE, enableFastParticles,
+                "Uses GPU instanced rendering and overdraw capping for standard particles.");
+        enableF3Overlay = forge.getBoolean(
+                "enableF3Overlay", CAT_ENGINE, enableF3Overlay,
+                "Shows Aureum telemetry in the F3 debug screen.");
+
+        String dlRaw = forge.getString(
+                "dynamicLightMode", CAT_QUALITY, dynamicLightMode.name(),
+                "GPU dynamic lighting mode: OFF, FAST, REALTIME",
+                new String[]{"OFF", "FAST", "REALTIME"});
+        dynamicLightMode = parseEnum(DynamicLightMode.class, dlRaw, DynamicLightMode.REALTIME);
+
+        maxDynamicLights = forge.getInt(
+                "maxDynamicLights", CAT_QUALITY, maxDynamicLights, MIN_DYNAMIC_LIGHTS, MAX_DYNAMIC_LIGHTS,
+                "Maximum active GPU dynamic light sources.");
+        enableFastClouds = forge.getBoolean(
+                "enableFastClouds", CAT_QUALITY, enableFastClouds,
+                "Uses static greedy-meshed cloud VBO instead of rebuilding cloud quads every frame.");
+        enableFastWeather = forge.getBoolean(
+                "enableFastWeather", CAT_QUALITY, enableFastWeather,
+                "Uses cached, frustum-culled, batched rain and snow rendering.");
+        enableCustomFog = forge.getBoolean(
+                "enableCustomFog", CAT_QUALITY, enableCustomFog,
+                "Enables Aureum configurable distance and density fog controls.");
+        fogStartChunks = forge.getInt(
+                "fogStartChunks", CAT_QUALITY, fogStartChunks, MIN_FOG_START_CHUNKS, MAX_FOG_START_CHUNKS,
+                "Fog start distance in chunks from the player (0 = Auto/Vanilla).");
+        fogDensity = forge.getFloat(
+                "fogDensity", CAT_QUALITY, fogDensity, MIN_FOG_DENSITY, MAX_FOG_DENSITY,
+                "Multiplier for fog curve density/steepness.");
+        enableAtmosphericFog = forge.getBoolean(
+                "enableAtmosphericFog", CAT_QUALITY, enableAtmosphericFog,
+                "Modulates fog subtly during rain, snow, and deep underground caves.");
+
+        enableDynamicFps = forge.getBoolean(
+                "enableDynamicFps", CAT_POWER, enableDynamicFps,
+                "Throttles FPS when window is unfocused or minimized.");
+        unfocusedMaxFps = forge.getInt(
+                "unfocusedMaxFps", CAT_POWER, unfocusedMaxFps, MIN_UNFOCUSED_FPS, MAX_UNFOCUSED_FPS,
+                "FPS cap while window is unfocused (0 = OFF).");
+        minimizedMaxFps = forge.getInt(
+                "minimizedMaxFps", CAT_POWER, minimizedMaxFps, MIN_MINIMIZED_FPS, MAX_MINIMIZED_FPS,
+                "FPS cap while window is minimized (0 = OFF).");
+        pauseAnimationsWhenUnfocused = forge.getBoolean(
+                "pauseAnimationsWhenUnfocused", CAT_POWER, pauseAnimationsWhenUnfocused,
+                "Pauses texture animations while window is unfocused.");
+
+        String fpsRaw = forge.getString(
+                "fpsDisplayMode", CAT_EXTRA, fpsDisplayMode.name(),
+                "On-screen FPS HUD mode: OFF, SIMPLE, ADVANCED",
+                new String[]{"OFF", "SIMPLE", "ADVANCED"});
+        fpsDisplayMode = parseEnum(FpsDisplayMode.class, fpsRaw, FpsDisplayMode.OFF);
+        enableZoom = forge.getBoolean(
+                "enableZoom", CAT_EXTRA, enableZoom,
+                "Enables configurable camera zoom keybind.");
+        zoomDivisor = forge.getFloat(
+                "zoomDivisor", CAT_EXTRA, zoomDivisor, MIN_ZOOM_DIVISOR, MAX_ZOOM_DIVISOR,
+                "Base zoom magnification divisor.");
+        zoomSmooth = forge.getBoolean(
+                "zoomSmooth", CAT_EXTRA, zoomSmooth,
+                "Smoothly interpolates FOV when toggling zoom.");
+        zoomScroll = forge.getBoolean(
+                "zoomScroll", CAT_EXTRA, zoomScroll,
+                "Allows adjusting zoom level with the mouse wheel.");
+        zoomCinematic = forge.getBoolean(
+                "zoomCinematic", CAT_EXTRA, zoomCinematic,
+                "Enables cinematic smooth camera while zooming.");
+        zoomHideHand = forge.getBoolean(
+                "zoomHideHand", CAT_EXTRA, zoomHideHand,
+                "Hides the first-person hand/item while zooming.");
+
+        enableCtm = forge.getBoolean(
+                "enableCtm", CAT_FEATURES, enableCtm,
+                "Connected textures support (reserved for future features).");
+        enableCustomSky = forge.getBoolean(
+                "enableCustomSky", CAT_FEATURES, enableCustomSky,
+                "Custom skybox support (reserved for future features).");
+        enableCem = forge.getBoolean(
+                "enableCem", CAT_FEATURES, enableCem,
+                "Custom entity models support (reserved for future features).");
+    }
+
+    private void writeToForge(Configuration forge) {
+        forge.get(CAT_ENGINE, "profile", ProfileMode.AUTO.name()).set(profile.name());
+        forge.get(CAT_ENGINE, "enableChunkRenderer", true).set(enableChunkRenderer);
+        forge.get(CAT_ENGINE, "meshingThreadsOverride", 0).set(meshingThreadsOverride);
+        forge.get(CAT_ENGINE, "enableImmediateBatching", true).set(enableImmediateBatching);
+        forge.get(CAT_ENGINE, "enableSmartAnimations", true).set(enableSmartAnimations);
+        forge.get(CAT_ENGINE, "enableFastParticles", true).set(enableFastParticles);
+        forge.get(CAT_ENGINE, "enableF3Overlay", true).set(enableF3Overlay);
+
+        forge.get(CAT_QUALITY, "dynamicLightMode", DynamicLightMode.REALTIME.name()).set(dynamicLightMode.name());
+        forge.get(CAT_QUALITY, "maxDynamicLights", 32).set(maxDynamicLights);
+        forge.get(CAT_QUALITY, "enableFastClouds", true).set(enableFastClouds);
+        forge.get(CAT_QUALITY, "enableFastWeather", true).set(enableFastWeather);
+        forge.get(CAT_QUALITY, "enableCustomFog", true).set(enableCustomFog);
+        forge.get(CAT_QUALITY, "fogStartChunks", 0).set(fogStartChunks);
+        forge.get(CAT_QUALITY, "fogDensity", 1.0f).set(fogDensity);
+        forge.get(CAT_QUALITY, "enableAtmosphericFog", true).set(enableAtmosphericFog);
+
+        forge.get(CAT_POWER, "enableDynamicFps", true).set(enableDynamicFps);
+        forge.get(CAT_POWER, "unfocusedMaxFps", 15).set(unfocusedMaxFps);
+        forge.get(CAT_POWER, "minimizedMaxFps", 5).set(minimizedMaxFps);
+        forge.get(CAT_POWER, "pauseAnimationsWhenUnfocused", true).set(pauseAnimationsWhenUnfocused);
+
+        forge.get(CAT_EXTRA, "fpsDisplayMode", FpsDisplayMode.OFF.name()).set(fpsDisplayMode.name());
+        forge.get(CAT_EXTRA, "enableZoom", true).set(enableZoom);
+        forge.get(CAT_EXTRA, "zoomDivisor", 4.0f).set(zoomDivisor);
+        forge.get(CAT_EXTRA, "zoomSmooth", true).set(zoomSmooth);
+        forge.get(CAT_EXTRA, "zoomScroll", true).set(zoomScroll);
+        forge.get(CAT_EXTRA, "zoomCinematic", true).set(zoomCinematic);
+        forge.get(CAT_EXTRA, "zoomHideHand", true).set(zoomHideHand);
+
+        forge.get(CAT_FEATURES, "enableCtm", true).set(enableCtm);
+        forge.get(CAT_FEATURES, "enableCustomSky", true).set(enableCustomSky);
+        forge.get(CAT_FEATURES, "enableCem", true).set(enableCem);
+    }
+
+    private static <E extends Enum<E>> E parseEnum(Class<E> type, String raw, E fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Enum.valueOf(type, raw.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ignored) {
+            return fallback;
+        }
     }
 }
