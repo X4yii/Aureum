@@ -1,6 +1,10 @@
 package com.aureum.engine.culling;
 
 public final class FrustumCuller {
+    public static final int OUTSIDE = 0;
+    public static final int INTERSECT = 1;
+    public static final int INSIDE = 2;
+
     private final float[] planes = new float[24];
 
     public void setFromMatrix(float[] m) {
@@ -41,5 +45,31 @@ public final class FrustumCuller {
             }
         }
         return true;
+    }
+
+    public int classifyBox(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+        int result = INSIDE;
+        for (int i = 0; i < 6; i++) {
+            int off = i * 4;
+            float a = planes[off];
+            float b = planes[off + 1];
+            float c = planes[off + 2];
+            float d = planes[off + 3];
+
+            float px = a >= 0.0f ? maxX : minX;
+            float py = b >= 0.0f ? maxY : minY;
+            float pz = c >= 0.0f ? maxZ : minZ;
+            if (a * px + b * py + c * pz + d < 0.0f) {
+                return OUTSIDE;
+            }
+
+            float nx = a >= 0.0f ? minX : maxX;
+            float ny = b >= 0.0f ? minY : maxY;
+            float nz = c >= 0.0f ? minZ : maxZ;
+            if (a * nx + b * ny + c * nz + d < 0.0f) {
+                result = INTERSECT;
+            }
+        }
+        return result;
     }
 }
