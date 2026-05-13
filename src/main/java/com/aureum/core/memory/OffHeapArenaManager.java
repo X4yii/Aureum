@@ -2,24 +2,27 @@ package com.aureum.core.memory;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+/**
+ * Deterministic off-heap buffer pool backed by Java 25 FFM Arenas.
+ * Pooled buffers keep their shared Arena alive for zero-safepoint reuse, while burst
+ * allocations beyond MAX_POOLED_PER_CLASS close their dedicated Arena immediately on release
+ * so native memory never leaks.
+ */
 public final class OffHeapArenaManager implements AutoCloseable {
     public static final int DEFAULT_SLAB_BYTES = 16 * 1024 * 1024;
     public static final int ALIGNMENT = 16;
     private static final int MIN_CLASS_SHIFT = 4; // 16 bytes
     private static final int CLASS_COUNT = 24;    // up to 128 MB
+    private static final int MAX_POOLED_PER_CLASS = 64;
 
-    private final int slabBytes;
-    private final List<Arena> arenas = new ArrayList<>();
-    private final List<Slab> slabs = new ArrayList<>();
     @SuppressWarnings("unchecked")
     private final ConcurrentLinkedDeque<Buffer>[] sizeClassPools = new ConcurrentLinkedDeque[CLASS_COUNT];
+    private final AtomicInteger[] poolSizes = new AtomicInteger[CLASS_COUNT];
 
     private final AtomicLong totalAllocatedBytes = new AtomicLong();
     private final AtomicLong inUseBytes = new AtomicLong();
@@ -30,13 +33,13 @@ public final class OffHeapArenaManager implements AutoCloseable {
         this(DEFAULT_SLAB_BYTES);
     }
 
-    public OffHeapArenaManager(int slabBytes) {
-        if (slabBytes < 4096) {
+    public OffHeapArenaManager(int ignoredSlabBytes) {
+        if (ignoredSlabBytes < 4096) {
             throw new IllegalArgumentException("slabBytes must be >= 4096");
         }
-        this.slabBytes = alignUp(slabBytes, ALIGNMENT);
         for (int i = 0; i < CLASS_COUNT; i++) {
             sizeClassPools[i] = new ConcurrentLinkedDeque<>();
+            poolSizes[i] = new AtomicInteger(0);
         }
     }
 
@@ -64,48 +67,41 @@ public final class OffHeapArenaManager implements AutoCloseable {
 
         Buffer candidate = sizeClassPools[sizeClass].pollFirst();
         if (candidate != null) {
+            poolSizes[sizeClass].decrementAndGet();
             pooledCount.decrementAndGet();
             candidate.reset();
             inUseBytes.addAndGet(candidate.capacity);
             return candidate;
         }
 
-        MemorySegment segment = allocateFromSlab(allocBytes);
-        Buffer buf = new Buffer(this, segment, allocBytes, sizeClass);
+        Arena arena = Arena.ofShared();
+        MemorySegment segment = arena.allocate(allocBytes, ALIGNMENT);
+        totalAllocatedBytes.addAndGet(allocBytes);
         inUseBytes.addAndGet(allocBytes);
-        return buf;
-    }
-
-    private synchronized MemorySegment allocateFromSlab(int bytes) {
-        if (closed.get()) {
-            throw new IllegalStateException("OffHeapArenaManager is closed");
-        }
-        if (bytes > slabBytes) {
-            Arena dedicated = Arena.ofShared();
-            arenas.add(dedicated);
-            totalAllocatedBytes.addAndGet(bytes);
-            return dedicated.allocate(bytes, ALIGNMENT);
-        }
-
-        Slab current = slabs.isEmpty() ? null : slabs.get(slabs.size() - 1);
-        if (current == null || current.remaining() < bytes) {
-            Arena arena = Arena.ofShared();
-            arenas.add(arena);
-            MemorySegment slabSeg = arena.allocate(slabBytes, ALIGNMENT);
-            current = new Slab(slabSeg, slabBytes);
-            slabs.add(current);
-            totalAllocatedBytes.addAndGet(slabBytes);
-        }
-        return current.slice(bytes);
+        return new Buffer(this, arena, segment, allocBytes, sizeClass);
     }
 
     void recycle(Buffer buffer) {
         inUseBytes.addAndGet(-buffer.capacity);
         if (closed.get()) {
+            freeBuffer(buffer);
             return;
         }
-        sizeClassPools[buffer.sizeClass].offerFirst(buffer);
-        pooledCount.incrementAndGet();
+        if (buffer.capacity == classBytes(buffer.sizeClass)
+                && poolSizes[buffer.sizeClass].get() < MAX_POOLED_PER_CLASS) {
+            sizeClassPools[buffer.sizeClass].offerFirst(buffer);
+            poolSizes[buffer.sizeClass].incrementAndGet();
+            pooledCount.incrementAndGet();
+            return;
+        }
+        freeBuffer(buffer);
+    }
+
+    private void freeBuffer(Buffer buffer) {
+        if (buffer.arenaClosed.compareAndSet(false, true)) {
+            buffer.arena.close();
+            totalAllocatedBytes.addAndGet(-buffer.capacity);
+        }
     }
 
     public long getTotalAllocatedBytes() {
@@ -120,8 +116,8 @@ public final class OffHeapArenaManager implements AutoCloseable {
         return pooledCount.get();
     }
 
-    public synchronized int getSlabCount() {
-        return slabs.size();
+    public int getSlabCount() {
+        return 0;
     }
 
     public static int alignUp(int value, int alignment) {
@@ -133,50 +129,30 @@ public final class OffHeapArenaManager implements AutoCloseable {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
-        for (ConcurrentLinkedDeque<Buffer> pool : sizeClassPools) {
-            pool.clear();
+        for (int i = 0; i < CLASS_COUNT; i++) {
+            ConcurrentLinkedDeque<Buffer> pool = sizeClassPools[i];
+            Buffer buf;
+            while ((buf = pool.pollFirst()) != null) {
+                freeBuffer(buf);
+            }
+            poolSizes[i].set(0);
         }
         pooledCount.set(0);
-        for (Arena arena : arenas) {
-            arena.close();
-        }
-        arenas.clear();
-        slabs.clear();
-        totalAllocatedBytes.set(0);
-        inUseBytes.set(0);
-    }
-
-    private static final class Slab {
-        private final MemorySegment segment;
-        private final int capacity;
-        private int offset;
-
-        Slab(MemorySegment segment, int capacity) {
-            this.segment = segment;
-            this.capacity = capacity;
-        }
-
-        int remaining() {
-            return capacity - offset;
-        }
-
-        MemorySegment slice(int bytes) {
-            MemorySegment sub = segment.asSlice(offset, bytes);
-            offset += bytes;
-            return sub;
-        }
     }
 
     public static final class Buffer implements AutoCloseable {
         private final OffHeapArenaManager owner;
+        private final Arena arena;
         private final MemorySegment segment;
         private final int capacity;
         private final int sizeClass;
         private int usedBytes;
         private final AtomicBoolean released = new AtomicBoolean(false);
+        private final AtomicBoolean arenaClosed = new AtomicBoolean(false);
 
-        Buffer(OffHeapArenaManager owner, MemorySegment segment, int capacity, int sizeClass) {
+        Buffer(OffHeapArenaManager owner, Arena arena, MemorySegment segment, int capacity, int sizeClass) {
             this.owner = owner;
+            this.arena = arena;
             this.segment = segment;
             this.capacity = capacity;
             this.sizeClass = sizeClass;

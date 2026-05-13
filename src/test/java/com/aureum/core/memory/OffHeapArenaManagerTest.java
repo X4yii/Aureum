@@ -12,10 +12,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class OffHeapArenaManagerTest {
     @Test
-    void acquireReleaseReusesPooledBuffersWithoutNewSlabs() {
+    void acquireReleaseReusesPooledBuffersWithoutLeaks() {
         try (OffHeapArenaManager manager = new OffHeapArenaManager(64 * 1024)) {
             OffHeapArenaManager.Buffer b1 = manager.acquire(1024);
-            assertEquals(1, manager.getSlabCount());
             assertTrue(b1.capacity() >= 1024);
             assertEquals(0L, b1.address() % OffHeapArenaManager.ALIGNMENT);
 
@@ -29,8 +28,26 @@ class OffHeapArenaManagerTest {
             OffHeapArenaManager.Buffer b2 = manager.acquire(1024);
             assertSame(b1, b2);
             assertEquals(0, b2.usedBytes());
-            assertEquals(1, manager.getSlabCount());
             b2.release();
+        }
+    }
+
+    @Test
+    void burstBeyondPoolLimitFreesExcessNativeMemoryDeterministically() {
+        try (OffHeapArenaManager manager = new OffHeapArenaManager(64 * 1024)) {
+            List<OffHeapArenaManager.Buffer> burst = new ArrayList<>();
+            for (int i = 0; i < 150; i++) {
+                burst.add(manager.acquire(4096));
+            }
+            assertEquals(150L * 4096L, manager.getTotalAllocatedBytes());
+            assertEquals(150L * 4096L, manager.getInUseBytes());
+
+            for (OffHeapArenaManager.Buffer buf : burst) {
+                buf.release();
+            }
+            assertEquals(0L, manager.getInUseBytes());
+            assertEquals(64, manager.getPooledBufferCount());
+            assertEquals(64L * 4096L, manager.getTotalAllocatedBytes());
         }
     }
 
