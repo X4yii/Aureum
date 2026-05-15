@@ -1,6 +1,8 @@
 package com.aureum.engine.meshing;
 
 public final class TranslucentIndexSorter {
+    private static final ThreadLocal<SortScratch> SCRATCH = ThreadLocal.withInitial(SortScratch::new);
+
     private TranslucentIndexSorter() {
     }
 
@@ -13,8 +15,43 @@ public final class TranslucentIndexSorter {
             return new int[0];
         }
         int quadCount = centroids.length / 3;
-        int[] order = new int[quadCount];
-        float[] distSq = new float[quadCount];
+        int[] indices = new int[quadCount * 6];
+        sortQuadIndicesInto(centroids, camLocalX, camLocalY, camLocalZ, baseVertex, indices);
+        return indices;
+    }
+
+    /**
+     * Sorts quads back-to-front into {@code outIndices} (must have length {@code >= (centroids.length / 3) * 6})
+     * using thread-local scratch buffers to avoid per-frame allocations.
+     */
+    public static int sortQuadIndicesInto(
+            float[] centroids,
+            float camLocalX, float camLocalY, float camLocalZ,
+            int baseVertex,
+            int[] outIndices
+    ) {
+        if (centroids == null || centroids.length < 3) {
+            return 0;
+        }
+        int quadCount = centroids.length / 3;
+        int needed = quadCount * 6;
+        if (outIndices == null || outIndices.length < needed) {
+            throw new IllegalArgumentException("outIndices too small: need " + needed);
+        }
+        if (quadCount == 1) {
+            outIndices[0] = baseVertex;
+            outIndices[1] = baseVertex + 1;
+            outIndices[2] = baseVertex + 2;
+            outIndices[3] = baseVertex + 2;
+            outIndices[4] = baseVertex + 3;
+            outIndices[5] = baseVertex;
+            return 6;
+        }
+
+        SortScratch scratch = SCRATCH.get();
+        scratch.ensureCapacity(quadCount);
+        int[] order = scratch.order;
+        float[] distSq = scratch.distSq;
 
         for (int i = 0; i < quadCount; i++) {
             order[i] = i;
@@ -26,18 +63,30 @@ public final class TranslucentIndexSorter {
 
         quickSortDescending(order, distSq, 0, quadCount - 1);
 
-        int[] indices = new int[quadCount * 6];
         for (int i = 0; i < quadCount; i++) {
             int v0 = baseVertex + (order[i] * 4);
             int out = i * 6;
-            indices[out] = v0;
-            indices[out + 1] = v0 + 1;
-            indices[out + 2] = v0 + 2;
-            indices[out + 3] = v0 + 2;
-            indices[out + 4] = v0 + 3;
-            indices[out + 5] = v0;
+            outIndices[out] = v0;
+            outIndices[out + 1] = v0 + 1;
+            outIndices[out + 2] = v0 + 2;
+            outIndices[out + 3] = v0 + 2;
+            outIndices[out + 4] = v0 + 3;
+            outIndices[out + 5] = v0;
         }
-        return indices;
+        return needed;
+    }
+
+    private static final class SortScratch {
+        int[] order = new int[256];
+        float[] distSq = new float[256];
+
+        void ensureCapacity(int quads) {
+            if (order.length < quads) {
+                int next = Math.max(quads, order.length * 2);
+                order = new int[next];
+                distSq = new float[next];
+            }
+        }
     }
 
     private static void quickSortDescending(int[] order, float[] distSq, int low, int high) {
