@@ -1,0 +1,42 @@
+#version 430 compatibility
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+layout(r8ui, binding = 0) readonly uniform uimage3D uOpacityImg;
+layout(r16f, binding = 1) writeonly uniform image3D uLightOut;
+
+layout(std140, binding = 1) uniform DynamicLightsUBO {
+    ivec4 uLightCount;
+    vec4 uLightPosRadius[64];
+    vec4 uLightColorIntensity[64];
+};
+
+uniform ivec3 uGridRelOrigin;
+
+void main() {
+    ivec3 gid = ivec3(gl_GlobalInvocationID);
+    ivec3 dim = imageSize(uLightOut);
+    if (any(greaterThanEqual(gid, dim))) {
+        return;
+    }
+
+    uint op = imageLoad(uOpacityImg, gid).r;
+    if (op >= 15u) {
+        imageStore(uLightOut, gid, vec4(0.0));
+        return;
+    }
+
+    vec3 voxelCenter = vec3(uGridRelOrigin + gid) + 0.5;
+    int count = uLightCount.x;
+    float seed = 0.0;
+    for (int i = 0; i < count; i++) {
+        vec4 posRadSq = uLightPosRadius[i];
+        vec3 ad = abs(posRadSq.xyz - voxelCenter);
+        if (ad.x >= 1.0 || ad.y >= 1.0 || ad.z >= 1.0) {
+            continue;
+        }
+        vec4 colInt = uLightColorIntensity[i];
+        float d = max(0.0, (ad.x + ad.y + ad.z) - 0.5);
+        seed = max(seed, (colInt.y - d) * colInt.x);
+    }
+    imageStore(uLightOut, gid, vec4(clamp(seed, 0.0, 1.0), 0.0, 0.0, 0.0));
+}

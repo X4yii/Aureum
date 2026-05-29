@@ -1,0 +1,33 @@
+#version 430 compatibility
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+layout(r8ui, binding = 0) readonly uniform uimage3D uOpacityImg;
+layout(r16f, binding = 1) readonly uniform image3D uLightIn;
+layout(r16f, binding = 2) writeonly uniform image3D uLightOut;
+
+void main() {
+    ivec3 gid = ivec3(gl_GlobalInvocationID);
+    ivec3 dim = imageSize(uLightOut);
+    if (any(greaterThanEqual(gid, dim))) {
+        return;
+    }
+
+    uint op = imageLoad(uOpacityImg, gid).r;
+    if (op >= 15u) {
+        imageStore(uLightOut, gid, vec4(0.0));
+        return;
+    }
+
+    float selfVal = imageLoad(uLightIn, gid).r;
+    float nMax = 0.0;
+    if (gid.x + 1 < dim.x) nMax = max(nMax, imageLoad(uLightIn, gid + ivec3(1, 0, 0)).r);
+    if (gid.x > 0)         nMax = max(nMax, imageLoad(uLightIn, gid - ivec3(1, 0, 0)).r);
+    if (gid.y + 1 < dim.y) nMax = max(nMax, imageLoad(uLightIn, gid + ivec3(0, 1, 0)).r);
+    if (gid.y > 0)         nMax = max(nMax, imageLoad(uLightIn, gid - ivec3(0, 1, 0)).r);
+    if (gid.z + 1 < dim.z) nMax = max(nMax, imageLoad(uLightIn, gid + ivec3(0, 0, 1)).r);
+    if (gid.z > 0)         nMax = max(nMax, imageLoad(uLightIn, gid - ivec3(0, 0, 1)).r);
+
+    float atten = max(1.0, float(op)) / 15.0;
+    float prop = max(selfVal, max(0.0, nMax - atten));
+    imageStore(uLightOut, gid, vec4(prop, 0.0, 0.0, 0.0));
+}
