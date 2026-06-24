@@ -1,5 +1,7 @@
 package com.aureum.engine.meshing;
 
+import com.aureum.compat.AlfheimCompat;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.init.Biomes;
 import net.minecraft.init.Blocks;
@@ -29,6 +31,12 @@ public final class WorldSlice implements IBlockAccess {
     private final byte[] skyLight = new byte[VOLUME];
     private final boolean[] tileEntityFlags = new boolean[VOLUME];
     private final Biome[] biomes = new Biome[AREA];
+    private final Long2ObjectOpenHashMap<TileEntity> tileEntities = new Long2ObjectOpenHashMap<>(32);
+    private final BlockPos.MutableBlockPos captureTePos = new BlockPos.MutableBlockPos();
+    private final Chunk[] neighborChunks = new Chunk[9];
+    private final ExtendedBlockStorage[] neighborEbs = new ExtendedBlockStorage[27];
+    private final byte[][] neighborBlData = new byte[27][];
+    private final byte[][] neighborSlData = new byte[27][];
 
     private int chunkX;
     private int sectionY;
@@ -37,6 +45,7 @@ public final class WorldSlice implements IBlockAccess {
     private int baseY;
     private int baseZ;
     private WorldType worldType = WorldType.DEFAULT;
+    private byte defaultSky = 15;
     private boolean empty;
 
     public static int index(int localX, int localY, int localZ) {
@@ -70,18 +79,44 @@ public final class WorldSlice implements IBlockAccess {
             return;
         }
         this.empty = false;
+        this.tileEntities.clear();
+        AlfheimCompat.flushWorldLighting(world, baseX, baseY, baseZ);
 
         IBlockState air = Blocks.AIR.getDefaultState();
         boolean hasSky = world.provider.hasSkyLight();
         byte defaultSky = (byte) (hasSky ? 15 : 0);
+        this.defaultSky = defaultSky;
 
-        Chunk[] neighborChunks = new Chunk[9];
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
                 neighborChunks[(dz + 1) * 3 + (dx + 1)] =
                         (dx == 0 && dz == 0)
                                 ? center
                                 : world.getChunkProvider().getLoadedChunk(chunkX + dx, chunkZ + dz);
+            }
+        }
+
+        // Pre-cache all 27 (3x3x3) neighbor section storages and raw NibbleArray backing bytes once.
+        for (int dy = -1; dy <= 1; dy++) {
+            int sy = sectionY + dy;
+            boolean validSy = sy >= 0 && sy < 16;
+            int yOff = (dy + 1) * 9;
+            for (int cIdx = 0; cIdx < 9; cIdx++) {
+                int sIdx = yOff + cIdx;
+                Chunk c = validSy ? neighborChunks[cIdx] : null;
+                ExtendedBlockStorage ebs = (c != null) ? c.getBlockStorageArray()[sy] : null;
+                neighborEbs[sIdx] = ebs;
+                if (ebs != null) {
+                    NibbleArray bl = ebs.getBlockLight();
+                    NibbleArray sl = hasSky ? ebs.getSkyLight() : null;
+                    byte[] blRaw = bl != null ? bl.getData() : null;
+                    byte[] slRaw = sl != null ? sl.getData() : null;
+                    neighborBlData[sIdx] = (blRaw != null && blRaw.length == 2048) ? blRaw : null;
+                    neighborSlData[sIdx] = (slRaw != null && slRaw.length == 2048) ? slRaw : null;
+                } else {
+                    neighborBlData[sIdx] = null;
+                    neighborSlData[sIdx] = null;
+                }
             }
         }
 
@@ -106,20 +141,42 @@ public final class WorldSlice implements IBlockAccess {
         }
 
         BlockStateContainer centerData = centerStorage.getData();
-        NibbleArray centerBl = centerStorage.getBlockLight();
-        NibbleArray centerSl = hasSky ? centerStorage.getSkyLight() : null;
+        byte[] centerBlRaw = neighborBlData[13]; // (dy=0, dz=0, dx=0) -> 9 + 4 = 13
+        byte[] centerSlRaw = neighborSlData[13];
+        NibbleArray centerBlFallback = centerBlRaw == null ? centerStorage.getBlockLight() : null;
+        NibbleArray centerSlFallback = (hasSky && centerSlRaw == null) ? centerStorage.getSkyLight() : null;
+        BlockPos.MutableBlockPos tePos = this.captureTePos;
 
         for (int ly = 0; ly < 16; ly++) {
             int yBase = (ly + 1) * AREA;
+            int yNib = ly << 8;
             for (int lz = 0; lz < 16; lz++) {
                 int zBase = yBase + (lz + 1) * SIDE;
+                int yzNib = yNib | (lz << 4);
                 for (int lx = 0; lx < 16; lx++) {
                     int idx = zBase + (lx + 1);
                     IBlockState state = centerData.get(lx, ly, lz);
                     blockStates[idx] = state;
-                    tileEntityFlags[idx] = state.getBlock() != Blocks.AIR && state.getBlock().hasTileEntity(state);
-                    blockLight[idx] = centerBl != null ? (byte) centerBl.get(lx, ly, lz) : 0;
-                    skyLight[idx] = centerSl != null ? (byte) centerSl.get(lx, ly, lz) : defaultSky;
+                    boolean hasTe = state.getBlock() != Blocks.AIR && state.getBlock().hasTileEntity(state);
+                    tileEntityFlags[idx] = hasTe;
+                    if (hasTe) {
+                        tePos.setPos(baseX + lx, baseY + ly, baseZ + lz);
+                        TileEntity te = center.getTileEntity(tePos, Chunk.EnumCreateEntityType.CHECK);
+                        if (te != null) {
+                            tileEntities.put(tePos.toLong(), te);
+                        }
+                    }
+                    int nibIdx = yzNib | lx;
+                    if (centerBlRaw != null) {
+                        blockLight[idx] = readNibble(centerBlRaw, nibIdx);
+                    } else {
+                        blockLight[idx] = centerBlFallback != null ? (byte) centerBlFallback.get(lx, ly, lz) : 0;
+                    }
+                    if (centerSlRaw != null) {
+                        skyLight[idx] = readNibble(centerSlRaw, nibIdx);
+                    } else {
+                        skyLight[idx] = centerSlFallback != null ? (byte) centerSlFallback.get(lx, ly, lz) : defaultSky;
+                    }
                 }
             }
         }
@@ -128,14 +185,16 @@ public final class WorldSlice implements IBlockAccess {
             int wy = baseY + ly;
             boolean yBorder = (ly == -1 || ly == 16);
             boolean validY = (wy >= 0 && wy < 256);
-            int sy = wy >> 4;
+            int syIdx = (ly < 0 ? 0 : (ly >= 16 ? 2 : 1)) * 9;
             int inY = wy & 15;
+            int inYNib = inY << 8;
 
             for (int lz = -1; lz <= 16; lz++) {
                 int wz = baseZ + lz;
                 boolean zBorder = (lz == -1 || lz == 16);
-                int czIdx = (lz < 0 ? 0 : (lz >= 16 ? 2 : 1));
+                int czIdx = (lz < 0 ? 0 : (lz >= 16 ? 2 : 1)) * 3;
                 int inZ = wz & 15;
+                int inYZNib = inYNib | (inZ << 4);
 
                 for (int lx = -1; lx <= 16; lx++) {
                     if (!yBorder && !zBorder && lx >= 0 && lx < 16) {
@@ -152,7 +211,8 @@ public final class WorldSlice implements IBlockAccess {
                     }
                     int wx = baseX + lx;
                     int cxIdx = (lx < 0 ? 0 : (lx >= 16 ? 2 : 1));
-                    Chunk c = neighborChunks[czIdx * 3 + cxIdx];
+                    int cIdx = czIdx + cxIdx;
+                    Chunk c = neighborChunks[cIdx];
                     if (c == null) {
                         blockStates[idx] = air;
                         tileEntityFlags[idx] = false;
@@ -160,14 +220,16 @@ public final class WorldSlice implements IBlockAccess {
                         skyLight[idx] = defaultSky;
                         continue;
                     }
-                    ExtendedBlockStorage ebs = c.getBlockStorageArray()[sy];
+                    int sIdx = syIdx + cIdx;
+                    ExtendedBlockStorage ebs = neighborEbs[sIdx];
+                    int inX = wx & 15;
                     if (ebs == null) {
                         blockStates[idx] = air;
                         tileEntityFlags[idx] = false;
                         blockLight[idx] = 0;
-                        skyLight[idx] = defaultSky;
+                        boolean aboveHeight = hasSky && wy >= c.getHeightValue(inX, inZ);
+                        skyLight[idx] = aboveHeight ? (byte) 15 : (byte) 0;
                     } else {
-                        int inX = wx & 15;
                         if (ebs.isEmpty()) {
                             blockStates[idx] = air;
                             tileEntityFlags[idx] = false;
@@ -176,14 +238,38 @@ public final class WorldSlice implements IBlockAccess {
                             blockStates[idx] = state;
                             tileEntityFlags[idx] = state.getBlock() != Blocks.AIR && state.getBlock().hasTileEntity(state);
                         }
-                        NibbleArray blArr = ebs.getBlockLight();
-                        NibbleArray slArr = hasSky ? ebs.getSkyLight() : null;
-                        blockLight[idx] = blArr != null ? (byte) blArr.get(inX, inY, inZ) : 0;
-                        skyLight[idx] = slArr != null ? (byte) slArr.get(inX, inY, inZ) : defaultSky;
+                        int nibIdx = inYZNib | inX;
+                        byte[] blRaw = neighborBlData[sIdx];
+                        if (blRaw != null) {
+                            blockLight[idx] = readNibble(blRaw, nibIdx);
+                        } else {
+                            NibbleArray blArr = ebs.getBlockLight();
+                            blockLight[idx] = blArr != null ? (byte) blArr.get(inX, inY, inZ) : 0;
+                        }
+                        byte[] slRaw = neighborSlData[sIdx];
+                        if (slRaw != null) {
+                            skyLight[idx] = readNibble(slRaw, nibIdx);
+                        } else {
+                            NibbleArray slArr = hasSky ? ebs.getSkyLight() : null;
+                            skyLight[idx] = slArr != null ? (byte) slArr.get(inX, inY, inZ) : defaultSky;
+                        }
                     }
                 }
             }
         }
+    }
+
+    private static byte readNibble(byte[] data, int index) {
+        int b = data[index >>> 1] & 0xFF;
+        return (byte) ((index & 1) == 0 ? (b & 0xF) : (b >>> 4));
+    }
+
+    public IBlockState getBlockStateRaw(int idx) {
+        return blockStates[idx];
+    }
+
+    public boolean hasTileEntityRaw(int idx) {
+        return tileEntityFlags[idx];
     }
 
     public IBlockState getBlockState(int localX, int localY, int localZ) {
@@ -202,7 +288,7 @@ public final class WorldSlice implements IBlockAccess {
 
     public int getSkyLight(int localX, int localY, int localZ) {
         if (localX < -1 || localX > 16 || localY < -1 || localY > 16 || localZ < -1 || localZ > 16) {
-            return 15;
+            return defaultSky & 0xF;
         }
         return skyLight[index(localX, localY, localZ)] & 0xF;
     }
@@ -233,7 +319,7 @@ public final class WorldSlice implements IBlockAccess {
     @Nullable
     @Override
     public TileEntity getTileEntity(BlockPos pos) {
-        return null;
+        return pos != null ? tileEntities.get(pos.toLong()) : null;
     }
 
     @Override
@@ -285,6 +371,15 @@ public final class WorldSlice implements IBlockAccess {
         return getBlockState(lx, ly, lz).isSideSolid(this, pos, side);
     }
 
+    public void clearReferences() {
+        this.tileEntities.clear();
+        Arrays.fill(this.neighborChunks, null);
+        Arrays.fill(this.neighborEbs, null);
+        Arrays.fill(this.neighborBlData, null);
+        Arrays.fill(this.neighborSlData, null);
+        Arrays.fill(this.blockStates, null);
+    }
+
     public static final class Pool {
         private final ConcurrentLinkedDeque<WorldSlice> pool = new ConcurrentLinkedDeque<>();
         private final int maxPooled;
@@ -299,8 +394,11 @@ public final class WorldSlice implements IBlockAccess {
         }
 
         public void release(WorldSlice slice) {
-            if (slice != null && pool.size() < maxPooled) {
-                pool.offerFirst(slice);
+            if (slice != null) {
+                slice.clearReferences();
+                if (pool.size() < maxPooled) {
+                    pool.offerFirst(slice);
+                }
             }
         }
     }

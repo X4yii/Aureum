@@ -1,27 +1,27 @@
 package com.aureum.engine.backend.gl45;
 
+import com.aureum.engine.EngineConstants;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL30;
-import org.lwjgl.opengl.GL32;
 import org.lwjgl.opengl.GL40;
 import org.lwjgl.opengl.GL43;
 import org.lwjgl.opengl.GL44;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 public final class PersistentRingBuffer {
-    public static final int FRAMES_IN_FLIGHT = 3;
+    public static final int FRAMES_IN_FLIGHT = EngineConstants.FRAMES_IN_FLIGHT;
     public static final int COMMAND_STRIDE_BYTES = 20;
     public static final int META_STRIDE_BYTES = 16;
+    public static final int MAX_COMMANDS_PER_FRAME = 1 << 20;
 
     private int maxCommandsPerFrame;
     private int cmdBufferId;
     private int metaBufferId;
     private ByteBuffer cmdMapped;
     private ByteBuffer metaMapped;
-    private final long[] fences = new long[FRAMES_IN_FLIGHT];
     private int activeFrameSlot = 0;
-    private boolean frameActive = false;
 
     public PersistentRingBuffer(int maxCommandsPerFrame) {
         this.maxCommandsPerFrame = Math.max(1024, maxCommandsPerFrame);
@@ -39,13 +39,15 @@ public final class PersistentRingBuffer {
         cmdBufferId = GL15.glGenBuffers();
         GL15.glBindBuffer(GL40.GL_DRAW_INDIRECT_BUFFER, cmdBufferId);
         GL44.glBufferStorage(GL40.GL_DRAW_INDIRECT_BUFFER, cmdTotalBytes, storageFlags);
-        cmdMapped = GL30.glMapBufferRange(GL40.GL_DRAW_INDIRECT_BUFFER, 0L, cmdTotalBytes, mapFlags);
+        cmdMapped = GL30.glMapBufferRange(GL40.GL_DRAW_INDIRECT_BUFFER, 0L, cmdTotalBytes, mapFlags)
+                .order(ByteOrder.nativeOrder());
 
         long metaTotalBytes = (long) capacityPerFrame * META_STRIDE_BYTES * FRAMES_IN_FLIGHT;
         metaBufferId = GL15.glGenBuffers();
         GL15.glBindBuffer(GL43.GL_SHADER_STORAGE_BUFFER, metaBufferId);
         GL44.glBufferStorage(GL43.GL_SHADER_STORAGE_BUFFER, metaTotalBytes, storageFlags);
-        metaMapped = GL30.glMapBufferRange(GL43.GL_SHADER_STORAGE_BUFFER, 0L, metaTotalBytes, mapFlags);
+        metaMapped = GL30.glMapBufferRange(GL43.GL_SHADER_STORAGE_BUFFER, 0L, metaTotalBytes, mapFlags)
+                .order(ByteOrder.nativeOrder());
 
         GL15.glBindBuffer(GL40.GL_DRAW_INDIRECT_BUFFER, 0);
         GL15.glBindBuffer(GL43.GL_SHADER_STORAGE_BUFFER, 0);
@@ -53,46 +55,16 @@ public final class PersistentRingBuffer {
     }
 
     public void grow(int minCommandsPerFrame) {
-        if (minCommandsPerFrame <= maxCommandsPerFrame) {
+        if (minCommandsPerFrame <= maxCommandsPerFrame || maxCommandsPerFrame >= MAX_COMMANDS_PER_FRAME) {
             return;
         }
-        waitForAllFences();
         destroyBuffers();
-        int next = Math.max(minCommandsPerFrame, maxCommandsPerFrame * 2);
+        int next = Math.min(MAX_COMMANDS_PER_FRAME, Math.max(minCommandsPerFrame, maxCommandsPerFrame * 2));
         allocateBuffers(next);
     }
 
     public void beginFrame(int frameSlot) {
-        if (frameActive) {
-            endFrame();
-        }
         this.activeFrameSlot = Math.floorMod(frameSlot, FRAMES_IN_FLIGHT);
-        waitAndClearFence(this.activeFrameSlot);
-        frameActive = true;
-    }
-
-    private void waitAndClearFence(int slot) {
-        long fence = fences[slot];
-        if (fence != 0L) {
-            for (int attempt = 0; attempt < 5; attempt++) {
-                int status = GL32.glClientWaitSync(fence, GL32.GL_SYNC_FLUSH_COMMANDS_BIT, 1_000_000_000L);
-                if (status == GL32.GL_ALREADY_SIGNALED || status == GL32.GL_CONDITION_SATISFIED) {
-                    break;
-                }
-                if (status == GL32.GL_WAIT_FAILED) {
-                    GL32.glClientWaitSync(fence, 0, 1_000_000_000L);
-                    break;
-                }
-            }
-            GL32.glDeleteSync(fence);
-            fences[slot] = 0L;
-        }
-    }
-
-    private void waitForAllFences() {
-        for (int i = 0; i < FRAMES_IN_FLIGHT; i++) {
-            waitAndClearFence(i);
-        }
     }
 
     public boolean writeDrawCommand(
@@ -138,14 +110,6 @@ public final class PersistentRingBuffer {
         return maxCommandsPerFrame;
     }
 
-    public void endFrame() {
-        if (!frameActive) {
-            return;
-        }
-        fences[activeFrameSlot] = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        frameActive = false;
-    }
-
     private void destroyBuffers() {
         if (cmdBufferId != 0) {
             GL15.glBindBuffer(GL40.GL_DRAW_INDIRECT_BUFFER, cmdBufferId);
@@ -164,13 +128,6 @@ public final class PersistentRingBuffer {
     }
 
     public void destroy() {
-        frameActive = false;
-        for (int i = 0; i < FRAMES_IN_FLIGHT; i++) {
-            if (fences[i] != 0L) {
-                GL32.glDeleteSync(fences[i]);
-                fences[i] = 0L;
-            }
-        }
         destroyBuffers();
     }
 }

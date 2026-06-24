@@ -40,11 +40,11 @@ public final class VertexFormat20B {
         return Math.round(clamped * 65535.0f) & 0xFFFF;
     }
 
-    public static int packNormalAndFlags(float nx, float ny, float nz, int flags) {
+    public static int packNormalAndFlags(float nx, float ny, float nz, boolean applyDiffuse) {
         int bx = Math.max(-127, Math.min(127, Math.round(nx * 127.0f))) & 0xFF;
         int by = Math.max(-127, Math.min(127, Math.round(ny * 127.0f))) & 0xFF;
         int bz = Math.max(-127, Math.min(127, Math.round(nz * 127.0f))) & 0xFF;
-        int bf = flags & 0xFF;
+        int bf = applyDiffuse ? 127 : 0;
         return bx | (by << 8) | (bz << 16) | (bf << 24);
     }
 

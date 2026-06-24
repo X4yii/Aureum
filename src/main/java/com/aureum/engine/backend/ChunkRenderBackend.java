@@ -1,13 +1,76 @@
 package com.aureum.engine.backend;
 
+import com.aureum.config.AureumConfig;
 import com.aureum.core.memory.OffHeapArenaManager;
 import com.aureum.engine.culling.SectionVisibility;
 import com.aureum.engine.meshing.FacingBucket;
+import com.aureum.features.dynamiclights.DynamicLightManager;
+import com.aureum.features.dynamiclights.OpacityVolumeGrid;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import net.minecraft.client.multiplayer.WorldClient;
 
 public interface ChunkRenderBackend {
     String getName();
 
     void initialize();
+
+    void setVramBudgetMb(int vramBudgetMb);
+
+    void recordStaleSectionDiscarded();
+
+    long getVisibilityMask(int chunkX, int sectionY, int chunkZ);
+
+    default int[] getSectionAnimatedSpriteIds(int chunkX, int sectionY, int chunkZ) {
+        return null;
+    }
+
+    void reloadShaders();
+
+    void uploadDynamicLights(DynamicLightManager manager, int camBlockX, int camBlockY, int camBlockZ);
+
+    default void updateDynamicLightVolume(
+            WorldClient world,
+            DynamicLightManager manager,
+            int camBlockX, int camBlockY, int camBlockZ,
+            AureumConfig.DynamicLightMode mode
+    ) {
+    }
+
+    default void markDynamicLightBlockDirty(WorldClient world, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+    }
+
+    default OpacityVolumeGrid getOpacityVolumeGrid() {
+        return null;
+    }
+
+    default void bindDynamicLightVolume() {
+    }
+
+    default void unbindDynamicLightVolume() {
+    }
+
+    default boolean bindDynamicLightsUbo() {
+        return false;
+    }
+
+    default void unbindDynamicLightsUbo() {
+    }
+
+    void beginVisibleCollection();
+
+    void acceptVisibleSection(int chunkX, int sectionY, int chunkZ, int facingMask);
+
+    void finishVisibleCollection(CameraState camera);
+
+    void setFrameMvp(float[] mvp);
+
+    void setFogState(int fogMode, float fogR, float fogG, float fogB, float fogStart, float fogEnd, float fogDensity);
+
+    boolean hasVisiblePass(RenderPassType pass);
+
+    int getVisibleSectionCount();
+
+    void enforceVramBudget(CameraState camera, LongArrayList evictedSectionKeys);
 
     void uploadSection(int chunkX, int sectionY, int chunkZ, SectionMeshData mesh);
 
@@ -16,6 +79,8 @@ public interface ChunkRenderBackend {
     void prepareFrame(CameraState camera);
 
     void renderPass(RenderPassType pass, CameraState camera);
+
+    void finishFrame();
 
     BackendStats getDebugStats();
 
@@ -74,23 +139,35 @@ public interface ChunkRenderBackend {
         public final PassMeshData[] passes;
         public final long visibilityMask;
         public final int version;
+        public final int[] animatedSpriteIds;
         public final boolean empty;
 
         public SectionMeshData(int chunkX, int sectionY, int chunkZ, PassMeshData[] passes) {
-            this(chunkX, sectionY, chunkZ, passes, SectionVisibility.ALL_VISIBLE, 0);
+            this(chunkX, sectionY, chunkZ, passes, SectionVisibility.ALL_VISIBLE, 0, null);
         }
 
         public SectionMeshData(int chunkX, int sectionY, int chunkZ, PassMeshData[] passes, long visibilityMask) {
-            this(chunkX, sectionY, chunkZ, passes, visibilityMask, 0);
+            this(chunkX, sectionY, chunkZ, passes, visibilityMask, 0, null);
         }
 
         public SectionMeshData(int chunkX, int sectionY, int chunkZ, PassMeshData[] passes, long visibilityMask, int version) {
+            this(chunkX, sectionY, chunkZ, passes, visibilityMask, version, null);
+        }
+
+        public SectionMeshData(
+                int chunkX, int sectionY, int chunkZ,
+                PassMeshData[] passes,
+                long visibilityMask,
+                int version,
+                int[] animatedSpriteIds
+        ) {
             this.chunkX = chunkX;
             this.sectionY = sectionY;
             this.chunkZ = chunkZ;
             this.passes = passes;
             this.visibilityMask = visibilityMask;
             this.version = version;
+            this.animatedSpriteIds = animatedSpriteIds;
             boolean allEmpty = true;
             if (passes != null) {
                 for (PassMeshData p : passes) {

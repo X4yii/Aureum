@@ -1,5 +1,6 @@
 package com.aureum.engine.backend.gl45;
 
+import com.aureum.engine.EngineConstants;
 import com.aureum.engine.backend.ChunkRenderBackend;
 import com.aureum.engine.backend.RenderPassType;
 import com.aureum.engine.meshing.FacingBucket;
@@ -13,16 +14,13 @@ import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
 import org.lwjgl.opengl.GL44;
-import org.lwjgl.system.MemoryUtil;
-
-import java.nio.IntBuffer;
 
 public final class RenderRegion {
-    public static final int REGION_SIZE_X = 8;
-    public static final int REGION_SIZE_Y = 4;
-    public static final int REGION_SIZE_Z = 8;
+    public static final int REGION_SIZE_X = EngineConstants.REGION_SIZE_X;
+    public static final int REGION_SIZE_Y = EngineConstants.REGION_SIZE_Y;
+    public static final int REGION_SIZE_Z = EngineConstants.REGION_SIZE_Z;
     public static final int MAX_SECTIONS = REGION_SIZE_X * REGION_SIZE_Y * REGION_SIZE_Z;
-    public static final int DEFAULT_CAPACITY_VERTICES = 131_072;
+    public static final int DEFAULT_CAPACITY_VERTICES = 32_768;
 
     public final int regionX;
     public final int regionY;
@@ -36,7 +34,10 @@ public final class RenderRegion {
 
     final SectionSlot[] visibleSlots = new SectionSlot[MAX_SECTIONS];
     final int[] visibleMasks = new int[MAX_SECTIONS];
+    final float[] visibleDistSq = new float[MAX_SECTIONS];
     int visibleCount = 0;
+    int visiblePassMask = 0;
+    float sortDistSq = 0.0f;
     long lastUsedFrame = 0L;
 
     public RenderRegion(int regionX, int regionY, int regionZ, SharedIndexBuffer sharedIbo) {
@@ -115,7 +116,13 @@ public final class RenderRegion {
         int rx = Math.floorDiv(chunkX, REGION_SIZE_X);
         int ry = Math.floorDiv(sectionY, REGION_SIZE_Y);
         int rz = Math.floorDiv(chunkZ, REGION_SIZE_Z);
-        return (((long) rx & 0x3FFFFFFL) << 38) | (((long) rz & 0x3FFFFFFL) << 12) | ((long) ry & 0xFFFL);
+        return packRegionKeyFromRegionCoords(rx, ry, rz);
+    }
+
+    public static long packRegionKeyFromRegionCoords(int regionX, int regionY, int regionZ) {
+        return (((long) regionX & 0x3FFFFFFL) << 38)
+                | (((long) regionZ & 0x3FFFFFFL) << 12)
+                | ((long) regionY & 0xFFFL);
     }
 
     public boolean uploadSection(
@@ -124,8 +131,6 @@ public final class RenderRegion {
             StagingUploadBuffer staging,
             int frameSlot
     ) {
-        removeSection(sectionKey, frameSlot);
-
         int passCount = RenderPassType.values().length;
         RegionVramAllocator.Block[] passBlocks = new RegionVramAllocator.Block[passCount];
         int[][] bucketOffsets = new int[passCount][];
@@ -160,11 +165,15 @@ public final class RenderRegion {
             staging.uploadToVbo(vboId, dstByteOffset, pm.vertexBuffer.address(), byteSize);
         }
 
+        // Remove previous section only after all new VRAM blocks are allocated and queued.
+        removeSection(sectionKey, frameSlot);
+
         sections.put(sectionKey, new SectionSlot(
                 mesh.chunkX, mesh.sectionY, mesh.chunkZ,
                 passBlocks, bucketOffsets, bucketCounts,
                 mesh.visibilityMask,
-                translucentCentroids
+                translucentCentroids,
+                mesh.animatedSpriteIds
         ));
         return true;
     }
@@ -185,6 +194,7 @@ public final class RenderRegion {
 
     public void resetVisible() {
         visibleCount = 0;
+        visiblePassMask = 0;
     }
 
     public boolean addVisibleSlot(SectionSlot slot, int facingMask, long frameNumber) {
@@ -195,8 +205,42 @@ public final class RenderRegion {
         boolean first = (visibleCount == 0);
         visibleSlots[visibleCount] = slot;
         visibleMasks[visibleCount] = facingMask;
+        visiblePassMask |= slot.passMask;
         visibleCount++;
         return first;
+    }
+
+    /**
+     * Sorts visible slots ascending by squared distance from camera to section center.
+     * Ascending order gives optimal front-to-back Early-Z for opaque passes; reverse iteration gives back-to-front for translucent.
+     */
+    public void sortVisibleSlots(double camX, double camY, double camZ) {
+        int n = visibleCount;
+        if (n <= 1) {
+            return;
+        }
+        for (int i = 0; i < n; i++) {
+            SectionSlot slot = visibleSlots[i];
+            float dx = (float) (((slot.chunkX << 4) + 8.0) - camX);
+            float dy = (float) (((slot.sectionY << 4) + 8.0) - camY);
+            float dz = (float) (((slot.chunkZ << 4) + 8.0) - camZ);
+            visibleDistSq[i] = dx * dx + dy * dy + dz * dz;
+        }
+        for (int i = 1; i < n; i++) {
+            float keyDist = visibleDistSq[i];
+            SectionSlot keySlot = visibleSlots[i];
+            int keyMask = visibleMasks[i];
+            int j = i - 1;
+            while (j >= 0 && visibleDistSq[j] > keyDist) {
+                visibleDistSq[j + 1] = visibleDistSq[j];
+                visibleSlots[j + 1] = visibleSlots[j];
+                visibleMasks[j + 1] = visibleMasks[j];
+                j--;
+            }
+            visibleDistSq[j + 1] = keyDist;
+            visibleSlots[j + 1] = keySlot;
+            visibleMasks[j + 1] = keyMask;
+        }
     }
 
     public SectionSlot getSection(long sectionKey) {
@@ -247,10 +291,13 @@ public final class RenderRegion {
         public final RegionVramAllocator.Block[] passBlocks;
         public final int[][] bucketOffsets;
         public final int[][] bucketCounts;
+        public final int passMask;
         public final long visibilityMask;
         public final float[] translucentCentroids;
+        public final int[] animatedSpriteIds;
 
-        private int translucentIboId = 0;
+        private int[] cachedSortedIndices = null;
+        private int cachedSortedBaseVertex = -1;
         private float lastSortX = Float.NaN;
         private float lastSortY = Float.NaN;
         private float lastSortZ = Float.NaN;
@@ -261,7 +308,8 @@ public final class RenderRegion {
                 int[][] bucketOffsets,
                 int[][] bucketCounts,
                 long visibilityMask,
-                float[] translucentCentroids
+                float[] translucentCentroids,
+                int[] animatedSpriteIds
         ) {
             this.chunkX = chunkX;
             this.sectionY = sectionY;
@@ -269,52 +317,60 @@ public final class RenderRegion {
             this.passBlocks = passBlocks;
             this.bucketOffsets = bucketOffsets;
             this.bucketCounts = bucketCounts;
+            int mask = 0;
+            for (int p = 0; p < passBlocks.length; p++) {
+                if (passBlocks[p] != null) {
+                    mask |= (1 << p);
+                }
+            }
+            this.passMask = mask;
             this.visibilityMask = visibilityMask;
             this.translucentCentroids = translucentCentroids;
+            this.animatedSpriteIds = animatedSpriteIds;
         }
 
-        public int getOrUpdateTranslucentIbo(double camX, double camY, double camZ, int baseVertex) {
+        public int[] getOrUpdateTranslucentIndices(double camX, double camY, double camZ, int baseVertex) {
             if (translucentCentroids == null || translucentCentroids.length < 3) {
-                return 0;
+                return null;
             }
+            int quadCount = translucentCentroids.length / 3;
+            if (quadCount <= 0) {
+                return null;
+            }
+            int indexCount = quadCount * 6;
+            if (cachedSortedIndices == null || cachedSortedIndices.length != indexCount) {
+                cachedSortedIndices = new int[indexCount];
+                lastSortX = Float.NaN;
+            }
+
             float localCamX = (float) (camX - (chunkX << 4));
             float localCamY = (float) (camY - (sectionY << 4));
             float localCamZ = (float) (camZ - (chunkZ << 4));
 
-            boolean needsSort = (translucentIboId == 0) || Float.isNaN(lastSortX);
-            if (!needsSort) {
+            boolean needsSort = Float.isNaN(lastSortX) || cachedSortedBaseVertex != baseVertex;
+            if (!needsSort && quadCount > 1) {
                 float dx = localCamX - lastSortX;
                 float dy = localCamY - lastSortY;
                 float dz = localCamZ - lastSortZ;
-                if (dx * dx + dy * dy + dz * dz >= 0.25f) {
+                float cx = localCamX - 8.0f;
+                float cy = localCamY - 8.0f;
+                float cz = localCamZ - 8.0f;
+                float distSqToSection = cx * cx + cy * cy + cz * cz;
+                float thresholdSq = Math.max(0.25f, distSqToSection * 0.002f);
+                if (dx * dx + dy * dy + dz * dz >= thresholdSq) {
                     needsSort = true;
                 }
             }
 
             if (needsSort) {
-                int[] sorted = TranslucentIndexSorter.sortQuadIndices(
-                        translucentCentroids, localCamX, localCamY, localCamZ, baseVertex);
-                if (sorted.length == 0) {
-                    return 0;
-                }
-                if (translucentIboId == 0) {
-                    translucentIboId = GL15.glGenBuffers();
-                }
-                IntBuffer buf = MemoryUtil.memAllocInt(sorted.length);
-                try {
-                    buf.put(sorted).flip();
-                    // Use GL_COPY_WRITE_BUFFER so we never mutate the EBO binding of any active VAO.
-                    GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, translucentIboId);
-                    GL15.glBufferData(GL31.GL_COPY_WRITE_BUFFER, buf, GL15.GL_DYNAMIC_DRAW);
-                    GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, 0);
-                } finally {
-                    MemoryUtil.memFree(buf);
-                }
+                TranslucentIndexSorter.sortQuadIndicesInto(
+                        translucentCentroids, localCamX, localCamY, localCamZ, baseVertex, cachedSortedIndices);
+                cachedSortedBaseVertex = baseVertex;
                 lastSortX = localCamX;
                 lastSortY = localCamY;
                 lastSortZ = localCamZ;
             }
-            return translucentIboId;
+            return cachedSortedIndices;
         }
 
         public int bucketCount(RenderPassType pass, int bucketIdx) {
@@ -323,10 +379,7 @@ public final class RenderRegion {
         }
 
         void destroy() {
-            if (translucentIboId != 0) {
-                GL15.glDeleteBuffers(translucentIboId);
-                translucentIboId = 0;
-            }
+            cachedSortedIndices = null;
         }
     }
 }

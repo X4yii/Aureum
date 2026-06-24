@@ -3,7 +3,11 @@ package com.aureum.engine.meshing;
 import com.aureum.core.memory.OffHeapArenaManager;
 import com.aureum.engine.backend.ChunkRenderBackend;
 import com.aureum.engine.backend.RenderPassType;
+import com.aureum.engine.pipeline.CompatibilityFallback;
+import com.aureum.features.animations.SmartAnimationTracker;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.util.BlockRenderLayer;
 import net.minecraft.util.EnumFacing;
 
@@ -16,6 +20,12 @@ public final class QuadEncoder {
     private static final int SHRINK_THRESHOLD_VERTICES = 65536;
 
     private final PassAccumulator[] passes = new PassAccumulator[PASS_COUNT];
+    private final IntOpenHashSet animatedSprites = new IntOpenHashSet(16);
+    private CompatibilityFallback fallback;
+
+    public void setFallback(CompatibilityFallback fallback) {
+        this.fallback = fallback;
+    }
 
     public QuadEncoder() {
         for (int i = 0; i < PASS_COUNT; i++) {
@@ -26,6 +36,14 @@ public final class QuadEncoder {
     public void reset() {
         for (PassAccumulator p : passes) {
             p.reset();
+        }
+        animatedSprites.clear();
+    }
+
+    public void recordSprite(TextureAtlasSprite sprite) {
+        int id = SmartAnimationTracker.getOrAssignId(sprite);
+        if (id >= 0) {
+            animatedSprites.add(id);
         }
     }
 
@@ -80,9 +98,16 @@ public final class QuadEncoder {
     ) {
         int[] data = quad.getVertexData();
         if (data == null || data.length < 28) {
+            if (fallback != null) {
+                fallback.recordSkippedQuad();
+            }
             return;
         }
         int strideInts = data.length / 4;
+        TextureAtlasSprite sprite = quad.getSprite();
+        if (sprite != null && sprite.hasAnimationMetadata()) {
+            recordSprite(sprite);
+        }
         EnumFacing face = quad.getFace();
         EnumFacing bucketFace = cullFace != null ? (face != null ? face : cullFace) : null;
         FacingBucket bucket = pass == RenderPassType.TRANSLUCENT ? FacingBucket.UNASSIGNED : toBucket(bucketFace);
@@ -97,7 +122,7 @@ public final class QuadEncoder {
                 face != null ? face.getXOffset() : 0.0f,
                 face != null ? face.getYOffset() : 1.0f,
                 face != null ? face.getZOffset() : 0.0f,
-                quad.shouldApplyDiffuseLighting() ? 1 : 0
+                quad.shouldApplyDiffuseLighting()
         );
 
         float cx = 0.0f;
@@ -109,6 +134,11 @@ public final class QuadEncoder {
             float vx = Float.intBitsToFloat(data[base]) + localX + offsetX;
             float vy = Float.intBitsToFloat(data[base + 1]) + localY + offsetY;
             float vz = Float.intBitsToFloat(data[base + 2]) + localZ + offsetZ;
+            if (fallback != null && (vx < VertexFormat20B.POS_MIN || vx > VertexFormat20B.POS_MAX
+                    || vy < VertexFormat20B.POS_MIN || vy > VertexFormat20B.POS_MAX
+                    || vz < VertexFormat20B.POS_MIN || vz > VertexFormat20B.POS_MAX)) {
+                fallback.recordClampedVertex();
+            }
             int rawColor = data[base + 3];
             float u = Float.intBitsToFloat(data[base + 4]);
             float vv = Float.intBitsToFloat(data[base + 5]);
@@ -175,7 +205,8 @@ public final class QuadEncoder {
         for (int p = 0; p < PASS_COUNT; p++) {
             out[p] = passes[p].finish(arenaManager);
         }
-        return new ChunkRenderBackend.SectionMeshData(chunkX, sectionY, chunkZ, out, visibilityMask, version);
+        int[] spriteIds = animatedSprites.isEmpty() ? null : animatedSprites.toIntArray();
+        return new ChunkRenderBackend.SectionMeshData(chunkX, sectionY, chunkZ, out, visibilityMask, version, spriteIds);
     }
 
     private static final class PassAccumulator {
@@ -234,19 +265,11 @@ public final class QuadEncoder {
                 BucketBuilder b = buckets[i];
                 offsets[i] = cursorVertices;
                 counts[i] = b.vertexCount;
-                for (int v = 0; v < b.vertexCount; v++) {
-                    long byteOff = (long) (cursorVertices + v) * VertexFormat20B.STRIDE;
-                    VertexFormat20B.writeVertex(
-                            seg,
-                            byteOff,
-                            b.x[v], b.y[v], b.z[v],
-                            b.blockLight[v], b.skyLight[v],
-                            b.color[v],
-                            b.u[v], b.v[v],
-                            b.normalFlags[v]
-                    );
+                if (b.vertexCount > 0) {
+                    long bucketBytes = (long) b.vertexCount * VertexFormat20B.STRIDE;
+                    MemorySegment.copy(b.segment, 0L, seg, (long) cursorVertices * VertexFormat20B.STRIDE, bucketBytes);
+                    cursorVertices += b.vertexCount;
                 }
-                cursorVertices += b.vertexCount;
             }
             buffer.setUsedBytes(totalBytes);
 
@@ -258,30 +281,18 @@ public final class QuadEncoder {
     }
 
     private static final class BucketBuilder {
-        float[] x = new float[INITIAL_BUCKET_QUADS * 4];
-        float[] y = new float[INITIAL_BUCKET_QUADS * 4];
-        float[] z = new float[INITIAL_BUCKET_QUADS * 4];
-        int[] blockLight = new int[INITIAL_BUCKET_QUADS * 4];
-        int[] skyLight = new int[INITIAL_BUCKET_QUADS * 4];
-        int[] color = new int[INITIAL_BUCKET_QUADS * 4];
-        float[] u = new float[INITIAL_BUCKET_QUADS * 4];
-        float[] v = new float[INITIAL_BUCKET_QUADS * 4];
-        int[] normalFlags = new int[INITIAL_BUCKET_QUADS * 4];
+        private static final int INITIAL_BYTES = INITIAL_BUCKET_QUADS * 4 * VertexFormat20B.STRIDE;
+        private static final int SHRINK_THRESHOLD_BYTES = SHRINK_THRESHOLD_VERTICES * VertexFormat20B.STRIDE;
+
+        byte[] data = new byte[INITIAL_BYTES];
+        MemorySegment segment = MemorySegment.ofArray(data);
         int vertexCount = 0;
 
         void reset() {
             vertexCount = 0;
-            if (x.length > SHRINK_THRESHOLD_VERTICES) {
-                int cap = INITIAL_BUCKET_QUADS * 4;
-                x = new float[cap];
-                y = new float[cap];
-                z = new float[cap];
-                blockLight = new int[cap];
-                skyLight = new int[cap];
-                color = new int[cap];
-                u = new float[cap];
-                v = new float[cap];
-                normalFlags = new int[cap];
+            if (data.length > SHRINK_THRESHOLD_BYTES) {
+                data = new byte[INITIAL_BYTES];
+                segment = MemorySegment.ofArray(data);
             }
         }
 
@@ -290,28 +301,14 @@ public final class QuadEncoder {
                 int bl, int sl, int rgba,
                 float tu, float tv, int nf
         ) {
-            if (vertexCount == x.length) {
-                int next = x.length * 2;
-                x = Arrays.copyOf(x, next);
-                y = Arrays.copyOf(y, next);
-                z = Arrays.copyOf(z, next);
-                blockLight = Arrays.copyOf(blockLight, next);
-                skyLight = Arrays.copyOf(skyLight, next);
-                color = Arrays.copyOf(color, next);
-                u = Arrays.copyOf(u, next);
-                v = Arrays.copyOf(v, next);
-                normalFlags = Arrays.copyOf(normalFlags, next);
+            int byteOff = vertexCount * VertexFormat20B.STRIDE;
+            if (byteOff + VertexFormat20B.STRIDE > data.length) {
+                int nextBytes = Math.max(data.length * 2, byteOff + VertexFormat20B.STRIDE);
+                data = Arrays.copyOf(data, nextBytes);
+                segment = MemorySegment.ofArray(data);
             }
-            int i = vertexCount++;
-            x[i] = vx;
-            y[i] = vy;
-            z[i] = vz;
-            blockLight[i] = bl;
-            skyLight[i] = sl;
-            color[i] = rgba;
-            u[i] = tu;
-            v[i] = tv;
-            normalFlags[i] = nf;
+            VertexFormat20B.writeVertex(segment, byteOff, vx, vy, vz, bl, sl, rgba, tu, tv, nf);
+            vertexCount++;
         }
     }
 }

@@ -32,7 +32,7 @@ class VertexFormat20BTest {
 
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment seg = arena.allocate(VertexFormat20B.STRIDE, 16);
-            int normalFlags = VertexFormat20B.packNormalAndFlags(0f, 1f, 0f, 1);
+            int normalFlags = VertexFormat20B.packNormalAndFlags(0f, 1f, 0f, true);
             VertexFormat20B.writeVertex(seg, 0, -0.25f, 16.5f, 4.0f, 240, 128, 0xFF112233, 0.5f, 0.25f, normalFlags);
 
             var shortLe = ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
@@ -45,6 +45,8 @@ class VertexFormat20BTest {
             assertEquals(128, seg.get(ValueLayout.JAVA_BYTE, 7) & 0xFF);
             assertEquals(0xFF112233, seg.get(intLe, 8));
             assertEquals(normalFlags, seg.get(intLe, 16));
+            assertEquals(127, (normalFlags >>> 24) & 0xFF);
+            assertEquals(0, (VertexFormat20B.packNormalAndFlags(0f, 1f, 0f, false) >>> 24) & 0xFF);
         }
     }
 }

@@ -1,0 +1,102 @@
+package com.aureum.core.particle;
+
+import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.engine.culling.FrustumCuller;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.particle.Particle;
+import net.minecraft.entity.Entity;
+import net.minecraft.util.math.AxisAlignedBB;
+
+public final class ParticleCullingManager {
+    private static final float PARTICLE_HALF_EXTENT = 0.75f;
+    private static final double MIN_PARTICLE_DIST = 64.0;
+
+    private static int renderedCount = 0;
+    private static int culledCount = 0;
+    private static int lastFrameRendered = 0;
+    private static int lastFrameCulled = 0;
+
+    private ParticleCullingManager() {
+    }
+
+    public static void beginFrame() {
+        lastFrameRendered = renderedCount;
+        lastFrameCulled = culledCount;
+        renderedCount = 0;
+        culledCount = 0;
+    }
+
+    public static boolean shouldRender(Particle particle, Entity viewEntity) {
+        if (particle == null || viewEntity == null) {
+            return true;
+        }
+        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        if (!renderer.isActive()) {
+            return true;
+        }
+        FrustumCuller frustum = renderer.getFrustumCuller();
+        if (frustum == null) {
+            return true;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        double maxDist = mc != null && mc.gameSettings != null
+                ? Math.max(MIN_PARTICLE_DIST, mc.gameSettings.renderDistanceChunks * 8.0)
+                : MIN_PARTICLE_DIST;
+        AxisAlignedBB box = particle.getBoundingBox();
+        boolean visible = isParticleBoxVisible(
+                box.minX, box.minY, box.minZ,
+                box.maxX, box.maxY, box.maxZ,
+                Particle.interpPosX, Particle.interpPosY, Particle.interpPosZ,
+                maxDist * maxDist,
+                frustum
+        );
+        if (visible) {
+            renderedCount++;
+        } else {
+            culledCount++;
+        }
+        return visible;
+    }
+
+    public static boolean isParticleVisible(
+            double px, double py, double pz,
+            double camX, double camY, double camZ,
+            FrustumCuller frustum
+    ) {
+        return isParticleBoxVisible(
+                px - PARTICLE_HALF_EXTENT, py - PARTICLE_HALF_EXTENT, pz - PARTICLE_HALF_EXTENT,
+                px + PARTICLE_HALF_EXTENT, py + PARTICLE_HALF_EXTENT, pz + PARTICLE_HALF_EXTENT,
+                camX, camY, camZ,
+                MIN_PARTICLE_DIST * MIN_PARTICLE_DIST,
+                frustum
+        );
+    }
+
+    public static boolean isParticleBoxVisible(
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ,
+            double camX, double camY, double camZ,
+            double maxDistSq,
+            FrustumCuller frustum
+    ) {
+        double cx = (minX + maxX) * 0.5 - camX;
+        double cy = (minY + maxY) * 0.5 - camY;
+        double cz = (minZ + maxZ) * 0.5 - camZ;
+        if (cx * cx + cy * cy + cz * cz > maxDistSq) {
+            return false;
+        }
+        float margin = 0.15f;
+        return frustum.isBoxVisible(
+                (float) (minX - camX) - margin, (float) (minY - camY) - margin, (float) (minZ - camZ) - margin,
+                (float) (maxX - camX) + margin, (float) (maxY - camY) + margin, (float) (maxZ - camZ) + margin
+        );
+    }
+
+    public static int getLastFrameRendered() {
+        return lastFrameRendered;
+    }
+
+    public static int getLastFrameCulled() {
+        return lastFrameCulled;
+    }
+}

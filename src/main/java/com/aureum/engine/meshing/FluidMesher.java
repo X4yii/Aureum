@@ -1,6 +1,7 @@
 package com.aureum.engine.meshing;
 
 import com.aureum.engine.backend.RenderPassType;
+import net.minecraft.block.Block;
 import net.minecraft.block.BlockLiquid;
 import net.minecraft.block.material.Material;
 import net.minecraft.block.state.IBlockState;
@@ -8,14 +9,39 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.texture.TextureMap;
 import net.minecraft.util.EnumFacing;
+import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.BlockPos;
+import net.minecraftforge.fluids.Fluid;
+import net.minecraftforge.fluids.IFluidBlock;
+
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class FluidMesher {
     private static final EnumFacing[] HORIZONTAL = {
             EnumFacing.NORTH, EnumFacing.SOUTH, EnumFacing.WEST, EnumFacing.EAST
     };
+    private static final ConcurrentHashMap<Fluid, TextureAtlasSprite[]> FLUID_SPRITE_CACHE = new ConcurrentHashMap<>(32);
+    private static volatile TextureMap cachedAtlas;
 
     private FluidMesher() {
+    }
+
+    private static TextureAtlasSprite[] resolveModFluidSprites(TextureMap atlas, Fluid fluid, boolean isLava) {
+        if (cachedAtlas != atlas) {
+            FLUID_SPRITE_CACHE.clear();
+            cachedAtlas = atlas;
+        }
+        return FLUID_SPRITE_CACHE.computeIfAbsent(fluid, f -> {
+            ResourceLocation stillLoc = f.getStill();
+            ResourceLocation flowLoc = f.getFlowing();
+            TextureAtlasSprite still = stillLoc != null
+                    ? atlas.getAtlasSprite(stillLoc.toString())
+                    : atlas.getAtlasSprite(isLava ? "minecraft:blocks/lava_still" : "minecraft:blocks/water_still");
+            TextureAtlasSprite flow = flowLoc != null
+                    ? atlas.getAtlasSprite(flowLoc.toString())
+                    : still;
+            return new TextureAtlasSprite[]{still, flow};
+        });
     }
 
     public static void meshLiquid(
@@ -28,26 +54,51 @@ public final class FluidMesher {
             QuadEncoder encoder
     ) {
         Material mat = state.getMaterial();
+        Block block = state.getBlock();
         boolean isLava = (mat == Material.LAVA);
+        boolean isVanillaLiquid = block instanceof BlockLiquid;
 
         TextureMap atlas = Minecraft.getMinecraft().getTextureMapBlocks();
-        TextureAtlasSprite stillSprite = atlas.getAtlasSprite(isLava ? "minecraft:blocks/lava_still" : "minecraft:blocks/water_still");
-        TextureAtlasSprite flowSprite = atlas.getAtlasSprite(isLava ? "minecraft:blocks/lava_flow" : "minecraft:blocks/water_flow");
+        TextureAtlasSprite stillSprite;
+        TextureAtlasSprite flowSprite;
+        int emitLuminosity = isLava ? 15 : 0;
+        int effectiveTint = tintRgb;
+
+        if (block instanceof IFluidBlock fluidBlock && fluidBlock.getFluid() != null) {
+            Fluid fluid = fluidBlock.getFluid();
+            TextureAtlasSprite[] sprites = resolveModFluidSprites(atlas, fluid, isLava);
+            stillSprite = sprites[0];
+            flowSprite = sprites[1];
+            emitLuminosity = Math.max(emitLuminosity, Math.min(15, fluid.getLuminosity()));
+            if (effectiveTint == 0xFFFFFF) {
+                int fluidColor = fluid.getColor() & 0xFFFFFF;
+                if (fluidColor != 0 && fluidColor != 0xFFFFFF) {
+                    effectiveTint = fluidColor;
+                }
+            }
+        } else {
+            stillSprite = atlas.getAtlasSprite(isLava ? "minecraft:blocks/lava_still" : "minecraft:blocks/water_still");
+            flowSprite = atlas.getAtlasSprite(isLava ? "minecraft:blocks/lava_flow" : "minecraft:blocks/water_flow");
+        }
+        encoder.recordSprite(stillSprite);
+        encoder.recordSprite(flowSprite);
 
         boolean renderUp = state.shouldSideBeRendered(slice, worldPos, EnumFacing.UP);
         boolean renderDown = state.shouldSideBeRendered(slice, worldPos, EnumFacing.DOWN);
 
-        float h00 = getFluidHeight(slice, lx, ly, lz, mat);
-        float h01 = getFluidHeight(slice, lx, ly, lz + 1, mat);
-        float h11 = getFluidHeight(slice, lx + 1, ly, lz + 1, mat);
-        float h10 = getFluidHeight(slice, lx + 1, ly, lz, mat);
+        float h00 = getFluidHeight(slice, lx, ly, lz, mat, block);
+        float h01 = getFluidHeight(slice, lx, ly, lz + 1, mat, block);
+        float h11 = getFluidHeight(slice, lx + 1, ly, lz + 1, mat, block);
+        float h10 = getFluidHeight(slice, lx + 1, ly, lz, mat, block);
 
-        int bl = isLava ? 255 : slice.getBlockLight(lx, ly, lz) * 17;
+        int bl = Math.max(emitLuminosity * 17, slice.getBlockLight(lx, ly, lz) * 17);
         int sl = slice.getSkyLight(lx, ly, lz) * 17;
-        int color = packTintRgb(tintRgb, 1.0f);
+        int color = packTintRgb(effectiveTint, 1.0f);
 
         if (renderUp) {
-            float flowAngle = BlockLiquid.getSlopeAngle(slice, worldPos, mat, state);
+            float flowAngle = isVanillaLiquid
+                    ? BlockLiquid.getSlopeAngle(slice, worldPos, mat, state)
+                    : -1000.0f;
             TextureAtlasSprite topSprite = flowAngle < -900.0f ? stillSprite : flowSprite;
             float u0, v0, u1, v1, u2, v2, u3, v3;
             if (flowAngle < -900.0f) {
@@ -71,24 +122,26 @@ public final class FluidMesher {
                 u3 = topSprite.getInterpolatedU(8.0f + (cos - sin) * 16.0f);
                 v3 = topSprite.getInterpolatedV(8.0f + (-cos - sin) * 16.0f);
             }
-            int nfUp = VertexFormat20B.packNormalAndFlags(0f, 1f, 0f, 1);
+            int nfUp = VertexFormat20B.packNormalAndFlags(0f, 1f, 0f, true);
+            int topBl = Math.max(bl, slice.getBlockLight(lx, ly + 1, lz) * 17);
+            int topSl = Math.max(sl, slice.getSkyLight(lx, ly + 1, lz) * 17);
 
             encoder.emitRawQuad(pass, FacingBucket.UNASSIGNED,
                     lx, ly + h00 - 0.001f, lz, u0, v0,
                     lx, ly + h01 - 0.001f, lz + 1, u1, v1,
                     lx + 1, ly + h11 - 0.001f, lz + 1, u2, v2,
                     lx + 1, ly + h10 - 0.001f, lz, u3, v3,
-                    color, bl, sl, nfUp);
+                    color, topBl, topSl, nfUp);
 
             if (!isLava) {
-                int nfDown = VertexFormat20B.packNormalAndFlags(0f, -1f, 0f, 1);
-                int underColor = packTintRgb(tintRgb, 0.8f);
+                int nfDown = VertexFormat20B.packNormalAndFlags(0f, -1f, 0f, true);
+                int underColor = packTintRgb(effectiveTint, 0.8f);
                 encoder.emitRawQuad(pass, FacingBucket.UNASSIGNED,
                         lx, ly + h00 - 0.001f, lz, u0, v0,
                         lx + 1, ly + h10 - 0.001f, lz, u3, v3,
                         lx + 1, ly + h11 - 0.001f, lz + 1, u2, v2,
                         lx, ly + h01 - 0.001f, lz + 1, u1, v1,
-                        underColor, bl, sl, nfDown);
+                        underColor, topBl, topSl, nfDown);
             }
         }
 
@@ -97,8 +150,8 @@ public final class FluidMesher {
             float v0 = stillSprite.getMinV();
             float u1 = stillSprite.getMaxU();
             float v1 = stillSprite.getMaxV();
-            int nf = VertexFormat20B.packNormalAndFlags(0f, -1f, 0f, 1);
-            int downColor = packTintRgb(tintRgb, 0.5f);
+            int nf = VertexFormat20B.packNormalAndFlags(0f, -1f, 0f, true);
+            int downColor = packTintRgb(effectiveTint, 0.5f);
 
             encoder.emitRawQuad(pass, FacingBucket.DOWN,
                     lx, ly, lz, u0, v0,
@@ -143,10 +196,10 @@ public final class FluidMesher {
             float v2 = flowSprite.getInterpolatedV((1.0f - yTop2) * 16.0f * 0.5f);
             float vBot = flowSprite.getInterpolatedV(8.0);
 
-            int sideBl = isLava ? 255 : Math.max(bl, slice.getBlockLight(lx + side.getXOffset(), ly, lz + side.getZOffset()) * 17);
+            int sideBl = Math.max(emitLuminosity * 17, Math.max(bl, slice.getBlockLight(lx + side.getXOffset(), ly, lz + side.getZOffset()) * 17));
             int sideSl = Math.max(sl, slice.getSkyLight(lx + side.getXOffset(), ly, lz + side.getZOffset()) * 17);
-            int sideColor = packTintRgb(tintRgb, shade);
-            int nf = VertexFormat20B.packNormalAndFlags(side.getXOffset(), 0f, side.getZOffset(), 1);
+            int sideColor = packTintRgb(effectiveTint, shade);
+            int nf = VertexFormat20B.packNormalAndFlags(side.getXOffset(), 0f, side.getZOffset(), true);
 
             encoder.emitRawQuad(pass, FacingBucket.UNASSIGNED,
                     x1, ly + yTop1, z1, u0, v1,
@@ -157,7 +210,7 @@ public final class FluidMesher {
         }
     }
 
-    private static float getFluidHeight(WorldSlice slice, int lx, int ly, int lz, Material mat) {
+    private static float getFluidHeight(WorldSlice slice, int lx, int ly, int lz, Material mat, Block selfBlock) {
         int count = 0;
         float sum = 0.0f;
         for (int dx = 0; dx < 2; dx++) {
@@ -165,12 +218,14 @@ public final class FluidMesher {
                 int nx = lx - dx;
                 int nz = lz - dz;
                 IBlockState above = slice.getBlockState(nx, ly + 1, nz);
-                if (above.getMaterial() == mat) {
+                if (isSameFluid(above, mat, selfBlock)) {
                     return 1.0f;
                 }
                 IBlockState cur = slice.getBlockState(nx, ly, nz);
-                if (cur.getMaterial() == mat) {
-                    int level = cur.getValue(BlockLiquid.LEVEL);
+                if (isSameFluid(cur, mat, selfBlock)) {
+                    int level = cur.getProperties().containsKey(BlockLiquid.LEVEL)
+                            ? cur.getValue(BlockLiquid.LEVEL)
+                            : 0;
                     if (level >= 8 || level == 0) {
                         sum += BlockLiquid.getLiquidHeightPercent(level) * 10.0f;
                         count += 10;
@@ -184,6 +239,13 @@ public final class FluidMesher {
             }
         }
         return 1.0f - (sum / Math.max(1, count));
+    }
+
+    private static boolean isSameFluid(IBlockState state, Material mat, Block selfBlock) {
+        if (selfBlock instanceof IFluidBlock) {
+            return state.getBlock() == selfBlock;
+        }
+        return state.getMaterial() == mat;
     }
 
     private static int packTintRgb(int tintRgb, float shade) {

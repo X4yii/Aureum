@@ -1,6 +1,9 @@
 package com.aureum.engine.meshing;
 
+import com.aureum.engine.backend.gl45.GlMatrixCapture;
 import org.junit.jupiter.api.Test;
+
+import java.nio.FloatBuffer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -38,5 +41,20 @@ class MeshingContractsTest {
     void facingBucketShowsAllFacesWhenCameraInsideSection() {
         int mask = FacingBucket.computeVisibleMask(8.0, 8.0, 8.0, 0, 0, 0);
         assertEquals((1 << FacingBucket.COUNT) - 1, mask);
+    }
+
+    @Test
+    void modelViewCameraOffsetExtractsThirdPersonTranslation() {
+        float[] mv = {
+                1, 0, 0, 0,
+                0, 1, 0, 0,
+                0, 0, 1, 0,
+                0, -1.62f, -4.0f, 1
+        };
+        float[] out = new float[3];
+        GlMatrixCapture.extractCameraOffsetFromModelView(FloatBuffer.wrap(mv), out);
+        assertEquals(0.0f, out[0], 1e-4f);
+        assertEquals(1.62f, out[1], 1e-4f);
+        assertEquals(4.0f, out[2], 1e-4f);
     }
 }

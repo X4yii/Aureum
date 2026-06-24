@@ -1,0 +1,136 @@
+package com.aureum.features.animations;
+
+import com.aureum.AureumMod;
+import com.aureum.core.DynamicFpsController;
+import com.aureum.engine.AureumWorldRenderer;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+
+import java.util.BitSet;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public final class SmartAnimationTracker {
+    private static final ConcurrentHashMap<TextureAtlasSprite, Integer> SPRITE_IDS = new ConcurrentHashMap<>(256);
+    private static final AtomicInteger NEXT_ID = new AtomicInteger(0);
+    private static final BitSet VISIBLE_THIS_FRAME = new BitSet(256);
+
+    private static int lastUpdatedCount = 0;
+    private static int lastTotalCount = 0;
+    private static int tickUpdatedCount = 0;
+    private static int tickTotalCount = 0;
+
+    private SmartAnimationTracker() {
+    }
+
+    public static int getOrAssignId(TextureAtlasSprite sprite) {
+        if (sprite == null || !sprite.hasAnimationMetadata()) {
+            return -1;
+        }
+        Integer existing = SPRITE_IDS.get(sprite);
+        if (existing != null) {
+            return existing;
+        }
+        return SPRITE_IDS.computeIfAbsent(sprite, k -> NEXT_ID.getAndIncrement());
+    }
+
+    public static void beginVisibleCollection() {
+        VISIBLE_THIS_FRAME.clear();
+    }
+
+    public static void markVisible(int[] spriteIds) {
+        if (spriteIds == null) {
+            return;
+        }
+        for (int id : spriteIds) {
+            if (id >= 0) {
+                VISIBLE_THIS_FRAME.set(id);
+            }
+        }
+    }
+
+    public static void markVisible(int spriteId) {
+        if (spriteId >= 0) {
+            VISIBLE_THIS_FRAME.set(spriteId);
+        }
+    }
+
+    public static void beginTextureTick() {
+        lastUpdatedCount = tickUpdatedCount;
+        lastTotalCount = tickTotalCount;
+        tickUpdatedCount = 0;
+        tickTotalCount = 0;
+    }
+
+    public static boolean shouldUpdateSprite(TextureAtlasSprite sprite) {
+        if (sprite == null) {
+            return false;
+        }
+        tickTotalCount++;
+        if (DynamicFpsController.shouldPauseAnimations()) {
+            return false;
+        }
+        if (!AureumMod.getConfig().enableSmartAnimations || !AureumWorldRenderer.getInstance().isActive()) {
+            tickUpdatedCount++;
+            return true;
+        }
+        if (isAlwaysAnimated(sprite)) {
+            tickUpdatedCount++;
+            return true;
+        }
+        Integer id = SPRITE_IDS.get(sprite);
+        if (id == null || VISIBLE_THIS_FRAME.get(id)) {
+            tickUpdatedCount++;
+            return true;
+        }
+        return false;
+    }
+
+    public static void tryUpdateSprite(TextureAtlasSprite sprite) {
+        if (shouldUpdateSprite(sprite)) {
+            sprite.updateAnimation();
+        }
+    }
+
+    public static boolean isSpriteMarkedVisible(int spriteId) {
+        return spriteId >= 0 && VISIBLE_THIS_FRAME.get(spriteId);
+    }
+
+    public static void markVisible(TextureAtlasSprite sprite) {
+        if (sprite == null) {
+            return;
+        }
+        Integer id = SPRITE_IDS.get(sprite);
+        if (id != null) {
+            VISIBLE_THIS_FRAME.set(id);
+        }
+    }
+
+    private static boolean isAlwaysAnimated(TextureAtlasSprite sprite) {
+        String name = sprite.getIconName();
+        if (name == null) {
+            return true;
+        }
+        return name.startsWith("minecraft:items/")
+                || name.startsWith("items/")
+                || name.contains("compass")
+                || name.contains("clock");
+    }
+
+    public static void reset() {
+        SPRITE_IDS.clear();
+        NEXT_ID.set(0);
+        VISIBLE_THIS_FRAME.clear();
+        lastUpdatedCount = 0;
+        lastTotalCount = 0;
+        tickUpdatedCount = 0;
+        tickTotalCount = 0;
+    }
+
+    public static int getLastUpdatedCount() {
+        return lastUpdatedCount;
+    }
+
+    public static int getLastTotalCount() {
+        return lastTotalCount;
+    }
+}

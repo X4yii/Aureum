@@ -4,12 +4,12 @@ import com.aureum.AureumMod;
 import com.aureum.core.memory.OffHeapArenaManager;
 import com.aureum.engine.backend.ChunkRenderBackend;
 import com.aureum.engine.backend.RenderPassType;
-import com.aureum.engine.backend.gl45.GL45MDIBackend;
-import com.aureum.engine.culling.GraphVisibilityCuller;
+import com.aureum.engine.culling.SectionPosKey;
 import com.aureum.engine.culling.SectionVisibility;
 import com.aureum.engine.pipeline.CompatibilityFallback;
 import it.unimi.dsi.fastutil.longs.Long2IntFunction;
 import net.minecraft.block.Block;
+import net.minecraft.block.BlockLeaves;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.BlockRendererDispatcher;
@@ -44,18 +44,31 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
 
     private final OffHeapArenaManager arenaManager;
     private final CompatibilityFallback fallback;
+    private final int workerThreads;
     private final WorldSlice.Pool slicePool;
     private final ThreadPoolExecutor workerPool;
     private final ConcurrentLinkedQueue<ChunkRenderBackend.SectionMeshData> completedMeshes = new ConcurrentLinkedQueue<>();
     private final ThreadLocal<WorkerScratch> workerScratch = ThreadLocal.withInitial(WorkerScratch::new);
     private final AtomicLong builtSectionsTotal = new AtomicLong();
+    private final AtomicLong skippedStaleTasks = new AtomicLong();
     private final AtomicLong nextSequence = new AtomicLong();
     private final Set<Block> warnedBlocks = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<Long, AtomicInteger> latestScheduledVersion = new ConcurrentHashMap<>(4096);
+    private final ConcurrentHashMap<Long, Integer> sectionRetryCounts = new ConcurrentHashMap<>();
+    private final ConcurrentLinkedQueue<Long> retrySectionKeys = new ConcurrentLinkedQueue<>();
+    private final ConcurrentHashMap<Thread, ActiveWorkerTask> activeTasks = new ConcurrentHashMap<>();
+    private volatile boolean closed = false;
+    private boolean lastDrainVisibilityChanged = false;
+    private long lastStallCheckNs = 0L;
+
+    private record ActiveWorkerTask(long sectionKey, long startNs) {
+    }
 
     public ChunkMeshingPipeline(OffHeapArenaManager arenaManager, CompatibilityFallback fallback, int workerThreads) {
         this.arenaManager = arenaManager;
         this.fallback = fallback;
         int threads = Math.max(1, workerThreads);
+        this.workerThreads = threads;
         this.slicePool = new WorldSlice.Pool(threads * 6);
 
         AtomicInteger threadId = new AtomicInteger(1);
@@ -76,9 +89,22 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
     }
 
     public void scheduleSection(World world, int chunkX, int sectionY, int chunkZ, double distSqToCamera, int version) {
+        scheduleSection(world, chunkX, sectionY, chunkZ, distSqToCamera, version, false);
+    }
+
+    public void scheduleSection(
+            World world,
+            int chunkX, int sectionY, int chunkZ,
+            double distSqToCamera,
+            int version,
+            boolean urgent
+    ) {
         if (world == null || sectionY < 0 || sectionY >= 16) {
             return;
         }
+        long key = SectionPosKey.packKey(chunkX, sectionY, chunkZ);
+        latestScheduledVersion.computeIfAbsent(key, k -> new AtomicInteger()).set(version);
+
         WorldSlice slice = slicePool.acquire();
         slice.capture(world, chunkX, sectionY, chunkZ);
         if (slice.isEmpty()) {
@@ -87,28 +113,40 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
                     chunkX, sectionY, chunkZ, null, SectionVisibility.ALL_VISIBLE, version));
             return;
         }
-        workerPool.execute(new MeshTask(slice, distSqToCamera, version, nextSequence.getAndIncrement()));
+        workerPool.execute(new MeshTask(slice, key, distSqToCamera, version, urgent, nextSequence.getAndIncrement()));
+    }
+
+    public void invalidateSection(long sectionKey) {
+        latestScheduledVersion.remove(sectionKey);
     }
 
     public int drainCompletedToBackend(
-            GL45MDIBackend backend,
+            ChunkRenderBackend backend,
             long maxNanosBudget,
             Long2IntFunction currentVersionLookup,
             LongPredicate isSectionValid
     ) {
         long deadline = System.nanoTime() + maxNanosBudget;
         int uploaded = 0;
+        lastDrainVisibilityChanged = false;
         ChunkRenderBackend.SectionMeshData mesh;
         while ((mesh = completedMeshes.poll()) != null) {
             try (ChunkRenderBackend.SectionMeshData toUpload = mesh) {
-                long key = GraphVisibilityCuller.packKey(toUpload.chunkX, toUpload.sectionY, toUpload.chunkZ);
+                long key = SectionPosKey.packKey(toUpload.chunkX, toUpload.sectionY, toUpload.chunkZ);
                 if (!isSectionValid.test(key) || currentVersionLookup.get(key) != toUpload.version || toUpload.version <= 0) {
                     backend.recordStaleSectionDiscarded();
-                } else if (toUpload.empty && toUpload.visibilityMask == SectionVisibility.ALL_VISIBLE) {
+                } else if (toUpload.passes == null) {
+                    if (backend.getVisibilityMask(toUpload.chunkX, toUpload.sectionY, toUpload.chunkZ) != SectionVisibility.ALL_VISIBLE) {
+                        lastDrainVisibilityChanged = true;
+                    }
                     backend.removeSection(toUpload.chunkX, toUpload.sectionY, toUpload.chunkZ);
                     uploaded++;
                 } else {
+                    long prevVis = backend.getVisibilityMask(toUpload.chunkX, toUpload.sectionY, toUpload.chunkZ);
                     backend.uploadSection(toUpload.chunkX, toUpload.sectionY, toUpload.chunkZ, toUpload);
+                    if (prevVis != toUpload.visibilityMask) {
+                        lastDrainVisibilityChanged = true;
+                    }
                     uploaded++;
                 }
             }
@@ -119,42 +157,130 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
         return uploaded;
     }
 
+    public boolean didLastDrainChangeVisibility() {
+        return lastDrainVisibilityChanged;
+    }
+
     public void clearPending() {
-        workerPool.getQueue().clear();
+        latestScheduledVersion.clear();
+        sectionRetryCounts.clear();
+        retrySectionKeys.clear();
+        warnedBlocks.clear();
+        java.util.ArrayList<Runnable> drained = new java.util.ArrayList<>();
+        workerPool.getQueue().drainTo(drained);
+        for (Runnable r : drained) {
+            if (r instanceof MeshTask task) {
+                slicePool.release(task.slice);
+            }
+        }
         ChunkRenderBackend.SectionMeshData mesh;
         while ((mesh = completedMeshes.poll()) != null) {
             mesh.close();
         }
     }
 
+    public Long pollRetrySectionKey() {
+        return retrySectionKeys.poll();
+    }
+
     public long getBuiltSectionsTotal() {
         return builtSectionsTotal.get();
+    }
+
+    public long getSkippedStaleTasks() {
+        return skippedStaleTasks.get();
+    }
+
+    public int getPendingTaskCount() {
+        return workerPool.getQueue().size() + workerPool.getActiveCount();
+    }
+
+    public int getWorkerThreadCount() {
+        return workerThreads;
+    }
+
+    public void checkStalledWorkers(long thresholdNs) {
+        if (activeTasks.isEmpty()) {
+            return;
+        }
+        long now = System.nanoTime();
+        if (now - lastStallCheckNs < thresholdNs) {
+            return;
+        }
+        lastStallCheckNs = now;
+        activeTasks.forEach((thread, info) -> {
+            long elapsedNs = now - info.startNs();
+            if (elapsedNs >= thresholdNs) {
+                int cx = SectionPosKey.unpackChunkX(info.sectionKey());
+                int sy = SectionPosKey.unpackSectionY(info.sectionKey());
+                int cz = SectionPosKey.unpackChunkZ(info.sectionKey());
+                StackTraceElement[] stack = thread.getStackTrace();
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < Math.min(8, stack.length); i++) {
+                    sb.append("\n  at ").append(stack[i]);
+                }
+                AureumMod.LOGGER.warn("Mesher thread {} stalled {} ms on section ({}, {}, {}){}",
+                        thread.getName(), elapsedNs / 1_000_000L, cx, sy, cz, sb);
+            }
+        });
     }
 
     private void buildSectionOnWorker(WorldSlice slice, int version) {
         WorkerScratch scratch = workerScratch.get();
         QuadEncoder encoder = scratch.encoder;
+        encoder.setFallback(fallback);
         encoder.reset();
         boolean[] opaque = scratch.opaque;
+        boolean[] opaqueFull18 = scratch.opaqueFull18;
+
+        // Pre-pass: build 18x18x18 full-opaque-cube cache (excluding TileEntities and leaves for mod/Fast-graphics safety).
+        // Lets us skip ~75% of underground/buried blocks and occluded opaque faces in O(1) array lookups.
+        for (int i = 0; i < WorldSlice.VOLUME; i++) {
+            IBlockState st = slice.getBlockStateRaw(i);
+            opaqueFull18[i] = st != null
+                    && st.getBlock() != Blocks.AIR
+                    && !(st.getBlock() instanceof BlockLeaves)
+                    && !slice.hasTileEntityRaw(i)
+                    && st.isOpaqueCube()
+                    && st.isFullCube();
+        }
 
         Minecraft mc = Minecraft.getMinecraft();
         BlockRendererDispatcher dispatcher = mc.getBlockRendererDispatcher();
         BlockColors blockColors = mc.getBlockColors();
         boolean useSmoothAo = mc.gameSettings.ambientOcclusion != 0;
-        BlockPos.MutableBlockPos worldPos = new BlockPos.MutableBlockPos();
+        BlockPos.MutableBlockPos worldPos = scratch.worldPos;
         int baseX = slice.getChunkX() << 4;
         int baseY = slice.getSectionY() << 4;
         int baseZ = slice.getChunkZ() << 4;
 
         for (int ly = 0; ly < 16; ly++) {
             int yShift = ly << 8;
+            int sliceYBase = (ly + 1) * WorldSlice.AREA;
             for (int lz = 0; lz < 16; lz++) {
                 int zShift = yShift | (lz << 4);
+                int sliceYZBase = sliceYBase + (lz + 1) * WorldSlice.SIDE;
                 for (int lx = 0; lx < 16; lx++) {
-                    IBlockState rawState = slice.getBlockState(lx, ly, lz);
+                    int sliceIdx = sliceYZBase + (lx + 1);
+                    IBlockState rawState = slice.getBlockStateRaw(sliceIdx);
                     Block block = rawState.getBlock();
                     if (block == Blocks.AIR) {
                         opaque[zShift | lx] = false;
+                        continue;
+                    }
+
+                    // Strict buried-block fast-path: only full opaque non-TE blocks surrounded on all 6 sides
+                    // by full opaque non-TE blocks are skipped. Liquids, cutout, translucent, partial and
+                    // custom TileEntity/CTM non-full models always take the full Forge path below.
+                    boolean selfOpaqueFull = opaqueFull18[sliceIdx];
+                    if (selfOpaqueFull
+                            && opaqueFull18[sliceIdx - 1]
+                            && opaqueFull18[sliceIdx + 1]
+                            && opaqueFull18[sliceIdx - WorldSlice.SIDE]
+                            && opaqueFull18[sliceIdx + WorldSlice.SIDE]
+                            && opaqueFull18[sliceIdx - WorldSlice.AREA]
+                            && opaqueFull18[sliceIdx + WorldSlice.AREA]) {
+                        opaque[zShift | lx] = true;
                         continue;
                     }
 
@@ -162,11 +288,15 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
                     IBlockState state = rawState;
                     try {
                         state = rawState.getActualState(slice, worldPos);
-                        state = block.getExtendedState(state, slice, worldPos);
-                    } catch (RuntimeException e) {
-                        warnOnce(block, "getActualState/getExtendedState", e);
+                    } catch (RuntimeException | LinkageError e) {
+                        warnOnce(block, "getActualState", e);
+                        fallback.recordFallbackBlock();
                     }
-                    opaque[zShift | lx] = state.isOpaqueCube();
+                    boolean isOpaque = state.isOpaqueCube()
+                            && state.isFullCube()
+                            && !(block instanceof BlockLeaves);
+                    opaque[zShift | lx] = isOpaque;
+                    boolean actualOpaqueFull = selfOpaqueFull && isOpaque;
 
                     EnumBlockRenderType renderType = state.getRenderType();
                     if (renderType == EnumBlockRenderType.INVISIBLE) {
@@ -200,6 +330,7 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
 
                     long rand = MathHelper.getPositionRandom(worldPos);
                     boolean useNeighborLight = state.useNeighborBrightness();
+                    int blockEmitLight = state.getLightValue(slice, worldPos) * 17;
                     Vec3d offset = state.getOffset(slice, worldPos);
                     float ox = (float) offset.x;
                     float oy = (float) offset.y;
@@ -207,7 +338,11 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
 
                     int sideMask = 0;
                     for (int fi = 0; fi < FACINGS.length; fi++) {
-                        if (state.shouldSideBeRendered(slice, worldPos, FACINGS[fi])) {
+                        EnumFacing face = FACINGS[fi];
+                        if (actualOpaqueFull && opaqueFull18[sliceIdx + faceSliceStep(face)]) {
+                            continue;
+                        }
+                        if (state.shouldSideBeRendered(slice, worldPos, face)) {
                             sideMask |= (1 << fi);
                         }
                     }
@@ -222,61 +357,103 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
                         BlockRenderLayer layer = LAYERS[li];
                         RenderPassType pass = QuadEncoder.toPassType(layer);
                         ForgeHooksClient.setRenderLayer(layer);
+                        try {
+                            IBlockState layerState = state;
+                            try {
+                                layerState = block.getExtendedState(state, slice, worldPos);
+                            } catch (RuntimeException | LinkageError e) {
+                                warnOnce(block, "getExtendedState", e);
+                                fallback.recordFallbackBlock();
+                            }
 
-                        for (int fi = 0; fi < FACINGS.length; fi++) {
-                            if ((sideMask & (1 << fi)) == 0) {
-                                continue;
-                            }
-                            EnumFacing face = FACINGS[fi];
-                            List<BakedQuad> quads = model.getQuads(state, face, rand);
-                            if (quads.isEmpty()) {
-                                continue;
-                            }
-                            int nx = lx + face.getXOffset();
-                            int ny = ly + face.getYOffset();
-                            int nz = lz + face.getZOffset();
-                            int bl = slice.getBlockLight(nx, ny, nz) * 17;
-                            int sl = slice.getSkyLight(nx, ny, nz) * 17;
-                            if (useNeighborLight) {
-                                bl = Math.max(bl, slice.getBlockLight(lx, ly, lz) * 17);
-                                sl = Math.max(sl, slice.getSkyLight(lx, ly, lz) * 17);
-                            }
-                            float shade = faceShade(face);
-                            for (BakedQuad quad : quads) {
-                                int tint = quad.hasTintIndex()
-                                        ? safeColorMultiplier(blockColors, state, slice, worldPos, quad.getTintIndex())
-                                        : 0xFFFFFF;
-                                float[] vAo = null;
-                                if (aoEnabled && quad.shouldApplyDiffuseLighting()) {
-                                    computeQuadVertexAo(slice, nx, ny, nz, face, quad, scratch.aoScratch);
-                                    vAo = scratch.aoScratch;
+                            for (int fi = 0; fi < FACINGS.length; fi++) {
+                                if ((sideMask & (1 << fi)) == 0) {
+                                    continue;
                                 }
-                                encoder.encodeQuad(pass, face, quad, lx, ly, lz, ox, oy, oz,
-                                        tint, bl, sl, shade, vAo, null, null);
+                                EnumFacing face = FACINGS[fi];
+                                List<BakedQuad> quads = model.getQuads(layerState, face, rand);
+                                if (quads.isEmpty()) {
+                                    continue;
+                                }
+                                int nx = lx + face.getXOffset();
+                                int ny = ly + face.getYOffset();
+                                int nz = lz + face.getZOffset();
+                                int bl = Math.max(blockEmitLight, slice.getBlockLight(nx, ny, nz) * 17);
+                                int sl = slice.getSkyLight(nx, ny, nz) * 17;
+                                if (useNeighborLight) {
+                                    bl = Math.max(bl, slice.getBlockLight(lx, ly, lz) * 17);
+                                    sl = Math.max(sl, slice.getSkyLight(lx, ly, lz) * 17);
+                                }
+                                float shade = faceShade(face);
+                                for (BakedQuad quad : quads) {
+                                    int tint = quad.hasTintIndex()
+                                            ? safeColorMultiplier(blockColors, layerState, slice, worldPos, quad.getTintIndex())
+                                            : 0xFFFFFF;
+                                    float[] vAo = null;
+                                    int[] vBl = null;
+                                    int[] vSl = null;
+                                    if (aoEnabled && quad.shouldApplyDiffuseLighting()) {
+                                        computeQuadSmoothLighting(
+                                                slice, opaqueFull18,
+                                                nx, ny, nz, face, quad,
+                                                bl, sl,
+                                                scratch.aoScratch, scratch.blScratch, scratch.slScratch
+                                        );
+                                        vAo = scratch.aoScratch;
+                                        vBl = scratch.blScratch;
+                                        vSl = scratch.slScratch;
+                                    }
+                                    encoder.encodeQuad(pass, face, quad, lx, ly, lz, ox, oy, oz,
+                                            tint, bl, sl, shade, vAo, vBl, vSl);
+                                }
                             }
-                        }
 
-                        List<BakedQuad> generalQuads = model.getQuads(state, null, rand);
-                        if (!generalQuads.isEmpty()) {
-                            int bl = slice.getBlockLight(lx, ly, lz) * 17;
-                            int sl = slice.getSkyLight(lx, ly, lz) * 17;
-                            if (useNeighborLight) {
-                                bl = Math.max(bl, slice.getBlockLight(lx, ly + 1, lz) * 17);
-                                sl = Math.max(sl, slice.getSkyLight(lx, ly + 1, lz) * 17);
+                            List<BakedQuad> generalQuads = model.getQuads(layerState, null, rand);
+                            if (!generalQuads.isEmpty()) {
+                                int bl = Math.max(blockEmitLight, slice.getBlockLight(lx, ly, lz) * 17);
+                                int sl = slice.getSkyLight(lx, ly, lz) * 17;
+                                if (useNeighborLight) {
+                                    for (EnumFacing f : FACINGS) {
+                                        int fx = lx + f.getXOffset();
+                                        int fy = ly + f.getYOffset();
+                                        int fz = lz + f.getZOffset();
+                                        bl = Math.max(bl, slice.getBlockLight(fx, fy, fz) * 17);
+                                        sl = Math.max(sl, slice.getSkyLight(fx, fy, fz) * 17);
+                                    }
+                                }
+                                for (BakedQuad quad : generalQuads) {
+                                    int tint = quad.hasTintIndex()
+                                            ? safeColorMultiplier(blockColors, layerState, slice, worldPos, quad.getTintIndex())
+                                            : 0xFFFFFF;
+                                    EnumFacing quadFace = quad.getFace();
+                                    float shade = quad.shouldApplyDiffuseLighting() && quadFace != null
+                                            ? faceShade(quadFace)
+                                            : 1.0f;
+                                    float[] vAo = null;
+                                    int[] vBl = null;
+                                    int[] vSl = null;
+                                    if (aoEnabled && quad.shouldApplyDiffuseLighting() && quadFace != null) {
+                                        computeQuadSmoothLighting(
+                                                slice, opaqueFull18,
+                                                lx, ly, lz, quadFace, quad,
+                                                bl, sl,
+                                                scratch.aoScratch, scratch.blScratch, scratch.slScratch
+                                        );
+                                        vAo = scratch.aoScratch;
+                                        vBl = scratch.blScratch;
+                                        vSl = scratch.slScratch;
+                                    }
+                                    encoder.encodeQuad(pass, null, quad, lx, ly, lz, ox, oy, oz,
+                                            tint, bl, sl, shade, vAo, vBl, vSl);
+                                }
                             }
-                            for (BakedQuad quad : generalQuads) {
-                                int tint = quad.hasTintIndex()
-                                        ? safeColorMultiplier(blockColors, state, slice, worldPos, quad.getTintIndex())
-                                        : 0xFFFFFF;
-                                float shade = quad.shouldApplyDiffuseLighting() && quad.getFace() != null
-                                        ? faceShade(quad.getFace())
-                                        : 1.0f;
-                                encoder.encodeQuad(pass, null, quad, lx, ly, lz, ox, oy, oz,
-                                        tint, bl, sl, shade, null, null, null);
-                            }
+                        } catch (RuntimeException | LinkageError e) {
+                            warnOnce(block, "getQuads", e);
+                            fallback.recordFallbackBlock();
+                        } finally {
+                            ForgeHooksClient.setRenderLayer(null);
                         }
                     }
-                    ForgeHooksClient.setRenderLayer(null);
                 }
             }
         }
@@ -290,20 +467,44 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
                 visibilityMask,
                 version
         );
+        if (closed) {
+            mesh.close();
+            return;
+        }
+        sectionRetryCounts.remove(SectionPosKey.packKey(slice.getChunkX(), slice.getSectionY(), slice.getChunkZ()));
         completedMeshes.offer(mesh);
         builtSectionsTotal.incrementAndGet();
     }
 
-    static void computeQuadVertexAo(
+    private static int faceSliceStep(EnumFacing face) {
+        return switch (face) {
+            case WEST -> -1;
+            case EAST -> 1;
+            case NORTH -> -WorldSlice.SIDE;
+            case SOUTH -> WorldSlice.SIDE;
+            case DOWN -> -WorldSlice.AREA;
+            case UP -> WorldSlice.AREA;
+        };
+    }
+
+    private static void computeQuadSmoothLighting(
             WorldSlice slice,
+            boolean[] opaque18,
             int nx, int ny, int nz,
             EnumFacing face,
             BakedQuad quad,
-            float[] outAo4
+            int centerBl, int centerSl,
+            float[] outAo4,
+            int[] outBl4,
+            int[] outSl4
     ) {
         int[] data = quad.getVertexData();
         if (data == null || data.length < 28) {
-            outAo4[0] = outAo4[1] = outAo4[2] = outAo4[3] = 1.0f;
+            for (int v = 0; v < 4; v++) {
+                outAo4[v] = 1.0f;
+                outBl4[v] = centerBl;
+                outSl4[v] = centerSl;
+            }
             return;
         }
         int strideInts = data.length / 4;
@@ -312,45 +513,91 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
             float vx = Float.intBitsToFloat(data[base]);
             float vy = Float.intBitsToFloat(data[base + 1]);
             float vz = Float.intBitsToFloat(data[base + 2]);
-            outAo4[v] = computeVertexAo(slice, nx, ny, nz, face, vx, vy, vz);
+            computeVertexSmoothLighting(
+                    slice, opaque18, nx, ny, nz, face, vx, vy, vz,
+                    centerBl, centerSl, v, outAo4, outBl4, outSl4
+            );
         }
     }
 
-    static float computeVertexAo(
+    private static void computeVertexSmoothLighting(
             WorldSlice slice,
+            boolean[] opaque18,
             int nx, int ny, int nz,
             EnumFacing face,
-            float vx, float vy, float vz
+            float vx, float vy, float vz,
+            int centerBl, int centerSl,
+            int vIdx,
+            float[] outAo4,
+            int[] outBl4,
+            int[] outSl4
     ) {
-        boolean s1, s2, corner;
+        int s1x, s1y, s1z, s2x, s2y, s2z, cx, cy, cz;
         switch (face) {
             case UP, DOWN -> {
                 int dx = vx < 0.5f ? -1 : 1;
                 int dz = vz < 0.5f ? -1 : 1;
-                s1 = slice.getBlockState(nx + dx, ny, nz).isOpaqueCube();
-                s2 = slice.getBlockState(nx, ny, nz + dz).isOpaqueCube();
-                corner = (s1 && s2) || slice.getBlockState(nx + dx, ny, nz + dz).isOpaqueCube();
+                s1x = nx + dx; s1y = ny; s1z = nz;
+                s2x = nx; s2y = ny; s2z = nz + dz;
+                cx = nx + dx; cy = ny; cz = nz + dz;
             }
             case NORTH, SOUTH -> {
                 int dx = vx < 0.5f ? -1 : 1;
                 int dy = vy < 0.5f ? -1 : 1;
-                s1 = slice.getBlockState(nx + dx, ny, nz).isOpaqueCube();
-                s2 = slice.getBlockState(nx, ny + dy, nz).isOpaqueCube();
-                corner = (s1 && s2) || slice.getBlockState(nx + dx, ny + dy, nz).isOpaqueCube();
+                s1x = nx + dx; s1y = ny; s1z = nz;
+                s2x = nx; s2y = ny + dy; s2z = nz;
+                cx = nx + dx; cy = ny + dy; cz = nz;
             }
             case WEST, EAST -> {
                 int dz = vz < 0.5f ? -1 : 1;
                 int dy = vy < 0.5f ? -1 : 1;
-                s1 = slice.getBlockState(nx, ny, nz + dz).isOpaqueCube();
-                s2 = slice.getBlockState(nx, ny + dy, nz).isOpaqueCube();
-                corner = (s1 && s2) || slice.getBlockState(nx, ny + dy, nz + dz).isOpaqueCube();
+                s1x = nx; s1y = ny; s1z = nz + dz;
+                s2x = nx; s2y = ny + dy; s2z = nz;
+                cx = nx; cy = ny + dy; cz = nz + dz;
             }
             default -> {
-                return 1.0f;
+                outAo4[vIdx] = 1.0f;
+                outBl4[vIdx] = centerBl;
+                outSl4[vIdx] = centerSl;
+                return;
             }
         }
-        int occluders = (s1 && s2) ? 3 : ((s1 ? 1 : 0) + (s2 ? 1 : 0) + (corner ? 1 : 0));
-        return aoFactor(occluders);
+        boolean o1 = isOpaqueAt(slice, opaque18, s1x, s1y, s1z);
+        boolean o2 = isOpaqueAt(slice, opaque18, s2x, s2y, s2z);
+        boolean oc = (o1 && o2) || isOpaqueAt(slice, opaque18, cx, cy, cz);
+        int occluders = (o1 && o2) ? 3 : ((o1 ? 1 : 0) + (o2 ? 1 : 0) + (oc ? 1 : 0));
+        outAo4[vIdx] = aoFactor(occluders);
+
+        int blSum = centerBl;
+        int slSum = centerSl;
+        int count = 1;
+        if (!o1) {
+            blSum += slice.getBlockLight(s1x, s1y, s1z) * 17;
+            slSum += slice.getSkyLight(s1x, s1y, s1z) * 17;
+            count++;
+        }
+        if (!o2) {
+            blSum += slice.getBlockLight(s2x, s2y, s2z) * 17;
+            slSum += slice.getSkyLight(s2x, s2y, s2z) * 17;
+            count++;
+        }
+        if (!oc) {
+            blSum += slice.getBlockLight(cx, cy, cz) * 17;
+            slSum += slice.getSkyLight(cx, cy, cz) * 17;
+            count++;
+        }
+        outBl4[vIdx] = blSum / count;
+        outSl4[vIdx] = slSum / count;
+    }
+
+    private static boolean isOpaqueAt(WorldSlice slice, boolean[] opaque18, int lx, int ly, int lz) {
+        if (lx < -1 || lx > 16 || ly < -1 || ly > 16 || lz < -1 || lz > 16) {
+            return false;
+        }
+        if (opaque18 != null) {
+            return opaque18[WorldSlice.index(lx, ly, lz)];
+        }
+        return slice.getBlockState(lx, ly, lz).isOpaqueCube();
     }
 
     private static float aoFactor(int occluders) {
@@ -372,13 +619,13 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
         try {
             int color = blockColors.colorMultiplier(state, slice, pos, tintIndex);
             return color == -1 ? 0xFFFFFF : (color & 0xFFFFFF);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | LinkageError e) {
             warnOnce(state.getBlock(), "colorMultiplier", e);
             return 0xFFFFFF;
         }
     }
 
-    private void warnOnce(Block block, String stage, RuntimeException e) {
+    private void warnOnce(Block block, String stage, Throwable e) {
         if (warnedBlocks.add(block)) {
             AureumMod.LOGGER.warn("Aureum meshing {} failed for block {}: {}", stage, block.getRegistryName(), e.toString());
         }
@@ -395,6 +642,7 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
 
     @Override
     public void close() {
+        closed = true;
         clearPending();
         workerPool.shutdownNow();
         try {
@@ -408,37 +656,75 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
     private static final class WorkerScratch {
         final QuadEncoder encoder = new QuadEncoder();
         final boolean[] opaque = new boolean[4096];
+        final boolean[] opaqueFull18 = new boolean[WorldSlice.VOLUME];
         final int[] visQueue = new int[4096];
         final boolean[] visVisited = new boolean[4096];
         final float[] aoScratch = new float[4];
+        final int[] blScratch = new int[4];
+        final int[] slScratch = new int[4];
+        final BlockPos.MutableBlockPos worldPos = new BlockPos.MutableBlockPos();
+    }
+
+    static int compareTaskPriority(boolean urgentA, double distSqA, long seqA, boolean urgentB, double distSqB, long seqB) {
+        if (urgentA != urgentB) {
+            return urgentA ? -1 : 1;
+        }
+        int cmp = Double.compare(distSqA, distSqB);
+        return cmp != 0 ? cmp : Long.compare(seqA, seqB);
     }
 
     private final class MeshTask implements Runnable, Comparable<MeshTask> {
         private final WorldSlice slice;
+        private final long sectionKey;
         private final double distSq;
         private final int version;
+        private final boolean urgent;
         private final long sequenceId;
 
-        MeshTask(WorldSlice slice, double distSq, int version, long sequenceId) {
+        MeshTask(WorldSlice slice, long sectionKey, double distSq, int version, boolean urgent, long sequenceId) {
             this.slice = slice;
+            this.sectionKey = sectionKey;
             this.distSq = distSq;
             this.version = version;
+            this.urgent = urgent;
             this.sequenceId = sequenceId;
         }
 
         @Override
         public void run() {
+            Thread current = Thread.currentThread();
+            activeTasks.put(current, new ActiveWorkerTask(sectionKey, System.nanoTime()));
             try {
+                AtomicInteger latest = latestScheduledVersion.get(sectionKey);
+                if (latest == null || latest.get() != version) {
+                    skippedStaleTasks.incrementAndGet();
+                    return;
+                }
                 buildSectionOnWorker(slice, version);
+            } catch (OutOfMemoryError oom) {
+                throw oom;
+            } catch (Throwable t) {
+                AureumMod.LOGGER.error("Aureum meshing task failed for section ({}, {}, {})",
+                        slice.getChunkX(), slice.getSectionY(), slice.getChunkZ(), t);
+                if (!closed) {
+                    int retries = sectionRetryCounts.merge(sectionKey, 1, Integer::sum);
+                    if (retries <= 3) {
+                        retrySectionKeys.offer(sectionKey);
+                    } else {
+                        completedMeshes.offer(new ChunkRenderBackend.SectionMeshData(
+                                slice.getChunkX(), slice.getSectionY(), slice.getChunkZ(),
+                                null, SectionVisibility.ALL_VISIBLE, version));
+                    }
+                }
             } finally {
+                activeTasks.remove(current);
                 slicePool.release(slice);
             }
         }
 
         @Override
         public int compareTo(MeshTask other) {
-            int cmp = Double.compare(this.distSq, other.distSq);
-            return cmp != 0 ? cmp : Long.compare(this.sequenceId, other.sequenceId);
+            return compareTaskPriority(this.urgent, this.distSq, this.sequenceId, other.urgent, other.distSq, other.sequenceId);
         }
     }
 }
