@@ -1,12 +1,16 @@
 package com.aureum;
 
+import com.aureum.compat.IncompatibleModException;
+import com.aureum.compat.IncompatibleModRegistry;
 import com.aureum.config.AureumConfig;
 import com.aureum.config.HardwareDetector;
 import com.aureum.config.ProfileManager;
 import com.aureum.core.memory.OffHeapArenaManager;
 import com.aureum.debug.AureumF3Overlay;
 import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.features.zoom.ZoomController;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.fml.common.Loader;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 import net.minecraftforge.fml.common.event.FMLPostInitializationEvent;
@@ -30,17 +34,20 @@ public final class AureumMod {
     public static final Logger LOGGER = LogManager.getLogger("Aureum");
 
     private static AureumConfig config;
+    private static Path configPath;
     private static HardwareDetector.HardwareReport hardwareReport;
     private static ProfileManager.ResolvedProfile resolvedProfile;
     private static OffHeapArenaManager offHeapArenaManager;
 
     @Mod.EventHandler
     public void onPreInit(FMLPreInitializationEvent event) {
-        Path configPath = event.getModConfigurationDirectory().toPath().resolve("aureum.json");
+        if (IncompatibleModRegistry.hasConflicts()) {
+            throw new IncompatibleModException(IncompatibleModRegistry.getDetectedConflicts());
+        }
+        configPath = event.getModConfigurationDirectory().toPath().resolve("aureum.cfg");
         config = AureumConfig.loadOrCreate(configPath);
         offHeapArenaManager = new OffHeapArenaManager();
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            AureumWorldRenderer.getInstance().shutdown();
             if (offHeapArenaManager != null) {
                 offHeapArenaManager.close();
             }
@@ -53,7 +60,18 @@ public final class AureumMod {
         if (config == null) {
             config = AureumConfig.defaults();
         }
+        ZoomController.registerKeybind();
+        MinecraftForge.EVENT_BUS.register(ZoomController.getInstance());
         MinecraftForge.EVENT_BUS.register(new AureumF3Overlay());
+        if (Loader.isModLoaded("x4ui")) {
+            HudBridge.register();
+        }
+    }
+
+    private static final class HudBridge {
+        static void register() {
+            MinecraftForge.EVENT_BUS.register(new com.aureum.gui.FpsHud());
+        }
     }
 
     @Mod.EventHandler
@@ -90,9 +108,15 @@ public final class AureumMod {
         }
     }
 
-    public static void setEarlyConfig(AureumConfig early) {
-        if (config == null && early != null) {
-            config = early;
+    public static void saveConfigAndRefreshProfile() {
+        if (config != null) {
+            config.sanitize();
+            if (configPath != null) {
+                config.save(configPath);
+            }
+            if (hardwareReport != null) {
+                resolvedProfile = ProfileManager.resolve(config, hardwareReport);
+            }
         }
     }
 

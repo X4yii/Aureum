@@ -1,0 +1,93 @@
+package com.aureum.gui;
+
+import com.aureum.AureumMod;
+import com.aureum.config.AureumConfig;
+import com.aureum.core.FrameTimeTracker;
+import com.x4yi.x4ui.impl.client.gui.GLGraphics;
+import net.minecraft.client.Minecraft;
+import net.minecraftforge.client.event.RenderGameOverlayEvent;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+
+import java.util.Locale;
+
+/**
+ * Low-contrast, eye-friendly FPS HUD rendered via x4ui.
+ */
+public final class FpsHud {
+    private static final int BG_COLOR = 0xAA141820;
+    private static final int BORDER_COLOR = 0x55303A4A;
+    private static final int TEXT_PRIMARY = 0xFFD4DAE4;
+    private static final int TEXT_MUTED = 0xFF8C96A6;
+
+    private long lastTextRefreshNs = 0L;
+    private AureumConfig.FpsDisplayMode lastMode = null;
+    private String cachedText = "";
+
+    @SubscribeEvent
+    public void onRenderOverlay(RenderGameOverlayEvent.Post event) {
+        if (event.getType() != RenderGameOverlayEvent.ElementType.ALL) {
+            return;
+        }
+
+        Minecraft mc = Minecraft.getMinecraft();
+        AureumConfig cfg = AureumMod.getConfig();
+        if (mc == null || mc.gameSettings.showDebugInfo || cfg.fpsDisplayMode == AureumConfig.FpsDisplayMode.OFF) {
+            return;
+        }
+
+        long now = System.nanoTime();
+        if (cfg.fpsDisplayMode != lastMode || now - lastTextRefreshNs >= 150_000_000L || cachedText.isEmpty()) {
+            lastMode = cfg.fpsDisplayMode;
+            lastTextRefreshNs = now;
+            cachedText = buildDisplayText(cfg.fpsDisplayMode);
+        }
+        if (cachedText.isEmpty()) {
+            return;
+        }
+
+        GLGraphics g = GLGraphics.INSTANCE;
+        g.reset();
+        int padX = 7;
+        int padY = 4;
+        int textW = g.getStringWidth(cachedText);
+        int textH = g.getFontHeight();
+        int boxW = textW + padX * 2;
+        int boxH = textH + padY * 2;
+        int x = 6;
+        int y = 6;
+
+        g.drawRoundedRect(x, y, boxW, boxH, 4, BG_COLOR);
+        g.drawRoundedBorder(x, y, boxW, boxH, 4, 1, BORDER_COLOR);
+        g.drawString(cachedText, x + padX, y + padY,
+                cfg.fpsDisplayMode == AureumConfig.FpsDisplayMode.SIMPLE ? TEXT_PRIMARY : TEXT_MUTED, false);
+
+        String fpsLead = extractAdvancedLeadText(cfg.fpsDisplayMode, cachedText);
+        if (fpsLead != null) {
+            g.drawString(fpsLead, x + padX, y + padY, TEXT_PRIMARY, false);
+        }
+        g.resetColor();
+    }
+
+    public static String extractAdvancedLeadText(AureumConfig.FpsDisplayMode mode, String text) {
+        if (mode != AureumConfig.FpsDisplayMode.ADVANCED || text == null) {
+            return null;
+        }
+        int sep = text.indexOf(" |");
+        return sep > 0 ? text.substring(0, sep) : null;
+    }
+
+    public static String buildDisplayText(AureumConfig.FpsDisplayMode mode) {
+        if (mode == null || mode == AureumConfig.FpsDisplayMode.OFF) {
+            return "";
+        }
+        FrameTimeTracker tracker = FrameTimeTracker.getInstance();
+        if (!tracker.hasSamples()) {
+            return "";
+        }
+        if (mode == AureumConfig.FpsDisplayMode.SIMPLE) {
+            return tracker.getAvgFps() + " FPS";
+        }
+        return String.format(Locale.ROOT, "%d FPS | 1%% %d | %.1f ms (P95 %.1f)",
+                tracker.getAvgFps(), tracker.getFps1Low(), tracker.getAvgMs(), tracker.getP95Ms());
+    }
+}
