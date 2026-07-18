@@ -6,9 +6,6 @@ import net.minecraftforge.common.config.Configuration;
 import java.nio.file.Path;
 import java.util.Locale;
 
-/**
- * Forge Configuration-backed settings for Aureum (config/aureum.cfg).
- */
 public final class AureumConfig {
     public static final String CAT_ENGINE = "engine";
     public static final String CAT_QUALITY = "quality";
@@ -50,6 +47,12 @@ public final class AureumConfig {
         REALTIME
     }
 
+    public enum BetterGrassMode {
+        OFF,
+        FAST,
+        FANCY
+    }
+
     public ProfileMode profile = ProfileMode.AUTO;
 
     public boolean enableChunkRenderer = true;
@@ -64,13 +67,16 @@ public final class AureumConfig {
     public boolean enableAtmosphericFog = true;
     public boolean enableF3Overlay = true;
 
-    // Reserved placeholders for future phases
     public boolean enableCtm = true;
+    public BetterGrassMode betterGrassMode = BetterGrassMode.OFF;
+    public boolean enableBetterSnow = false;
     public boolean enableCustomSky = true;
+    public boolean enableCustomColormaps = true;
     public boolean enableCem = true;
+    public boolean enableRandomEntities = true;
 
     public DynamicLightMode dynamicLightMode = DynamicLightMode.REALTIME;
-    public int maxDynamicLights = 32;
+    public int maxDynamicLights = 64;
 
     public boolean enableDynamicFps = true;
     public int unfocusedMaxFps = 15;
@@ -126,8 +132,12 @@ public final class AureumConfig {
         this.enableAtmosphericFog = def.enableAtmosphericFog;
         this.enableF3Overlay = def.enableF3Overlay;
         this.enableCtm = def.enableCtm;
+        this.betterGrassMode = def.betterGrassMode;
+        this.enableBetterSnow = def.enableBetterSnow;
         this.enableCustomSky = def.enableCustomSky;
+        this.enableCustomColormaps = def.enableCustomColormaps;
         this.enableCem = def.enableCem;
+        this.enableRandomEntities = def.enableRandomEntities;
         this.dynamicLightMode = def.dynamicLightMode;
         this.maxDynamicLights = def.maxDynamicLights;
         this.enableDynamicFps = def.enableDynamicFps;
@@ -153,6 +163,9 @@ public final class AureumConfig {
         }
         if (fpsDisplayMode == null) {
             fpsDisplayMode = FpsDisplayMode.OFF;
+        }
+        if (betterGrassMode == null) {
+            betterGrassMode = BetterGrassMode.OFF;
         }
         maxDynamicLights = Math.max(MIN_DYNAMIC_LIGHTS, Math.min(MAX_DYNAMIC_LIGHTS, maxDynamicLights));
         unfocusedMaxFps = Math.max(MIN_UNFOCUSED_FPS, Math.min(MAX_UNFOCUSED_FPS, unfocusedMaxFps));
@@ -262,13 +275,27 @@ public final class AureumConfig {
 
         enableCtm = forge.getBoolean(
                 "enableCtm", CAT_FEATURES, enableCtm,
-                "Connected textures support (reserved for future features).");
+                "Enables OptiFine/MCPatcher Connected Textures evaluated during chunk meshing.");
+        String bgRaw = forge.getString(
+                "betterGrassMode", CAT_FEATURES, betterGrassMode.name(),
+                "Better Grass mode: OFF, FAST, FANCY",
+                new String[]{"OFF", "FAST", "FANCY"});
+        betterGrassMode = parseEnum(BetterGrassMode.class, bgRaw, BetterGrassMode.OFF);
+        enableBetterSnow = forge.getBoolean(
+                "enableBetterSnow", CAT_FEATURES, enableBetterSnow,
+                "Renders snow layers under compatible partial blocks adjacent to snow.");
         enableCustomSky = forge.getBoolean(
                 "enableCustomSky", CAT_FEATURES, enableCustomSky,
-                "Custom skybox support (reserved for future features).");
+                "Enables OptiFine Custom Sky layers.");
+        enableCustomColormaps = forge.getBoolean(
+                "enableCustomColormaps", CAT_FEATURES, enableCustomColormaps,
+                "Enables OptiFine Custom Colormaps.");
         enableCem = forge.getBoolean(
                 "enableCem", CAT_FEATURES, enableCem,
-                "Custom entity models support (reserved for future features).");
+                "Enables OptiFine Custom Entity Models.");
+        enableRandomEntities = forge.getBoolean(
+                "enableRandomEntities", CAT_FEATURES, enableRandomEntities,
+                "Enables OptiFine Random Entities textures.");
     }
 
     private void writeToForge(Configuration forge) {
@@ -281,7 +308,7 @@ public final class AureumConfig {
         forge.get(CAT_ENGINE, "enableF3Overlay", true).set(enableF3Overlay);
 
         forge.get(CAT_QUALITY, "dynamicLightMode", DynamicLightMode.REALTIME.name()).set(dynamicLightMode.name());
-        forge.get(CAT_QUALITY, "maxDynamicLights", 32).set(maxDynamicLights);
+        forge.get(CAT_QUALITY, "maxDynamicLights", 64).set(maxDynamicLights);
         forge.get(CAT_QUALITY, "enableFastClouds", true).set(enableFastClouds);
         forge.get(CAT_QUALITY, "enableFastWeather", true).set(enableFastWeather);
         forge.get(CAT_QUALITY, "enableCustomFog", true).set(enableCustomFog);
@@ -303,8 +330,12 @@ public final class AureumConfig {
         forge.get(CAT_EXTRA, "zoomHideHand", true).set(zoomHideHand);
 
         forge.get(CAT_FEATURES, "enableCtm", true).set(enableCtm);
+        forge.get(CAT_FEATURES, "betterGrassMode", BetterGrassMode.OFF.name()).set(betterGrassMode.name());
+        forge.get(CAT_FEATURES, "enableBetterSnow", false).set(enableBetterSnow);
         forge.get(CAT_FEATURES, "enableCustomSky", true).set(enableCustomSky);
+        forge.get(CAT_FEATURES, "enableCustomColormaps", true).set(enableCustomColormaps);
         forge.get(CAT_FEATURES, "enableCem", true).set(enableCem);
+        forge.get(CAT_FEATURES, "enableRandomEntities", true).set(enableRandomEntities);
     }
 
     private static <E extends Enum<E>> E parseEnum(Class<E> type, String raw, E fallback) {
