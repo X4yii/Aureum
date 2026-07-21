@@ -6,9 +6,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/**
- * Single source of truth for mods incompatible with Aureum.
- */
 public final class IncompatibleModRegistry {
     public record IncompatibleEntry(String modId, String displayName, String reason, String action) {
     }
@@ -64,9 +61,18 @@ public final class IncompatibleModRegistry {
 
     private static boolean isModPresent(String modId) {
         try {
-            return ModDiscoverer.isModPresent(modId);
+            if (ModDiscoverer.isModPresent(modId)) {
+                return true;
+            }
         } catch (Throwable ignored) {
-            return false;
         }
+        if ("optifine".equals(modId)) {
+            try {
+                Class.forName("optifine.OptiFineTweaker", false, IncompatibleModRegistry.class.getClassLoader());
+                return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
     }
 }

@@ -2,6 +2,7 @@ package com.aureum.core.particle;
 
 import com.aureum.engine.AureumWorldRenderer;
 import com.aureum.engine.culling.FrustumCuller;
+import com.aureum.engine.pipeline.particle.ParticleAccessor;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.particle.Particle;
 import net.minecraft.entity.Entity;
@@ -9,7 +10,7 @@ import net.minecraft.util.math.AxisAlignedBB;
 
 public final class ParticleCullingManager {
     private static final float PARTICLE_HALF_EXTENT = 0.75f;
-    private static final double MIN_PARTICLE_DIST = 64.0;
+    private static final double MIN_PARTICLE_DIST = 96.0;
 
     private static int renderedCount = 0;
     private static int culledCount = 0;
@@ -40,12 +41,30 @@ public final class ParticleCullingManager {
         }
         Minecraft mc = Minecraft.getMinecraft();
         double maxDist = mc != null && mc.gameSettings != null
-                ? Math.max(MIN_PARTICLE_DIST, mc.gameSettings.renderDistanceChunks * 8.0)
+                ? Math.max(MIN_PARTICLE_DIST, mc.gameSettings.renderDistanceChunks * 12.0)
                 : MIN_PARTICLE_DIST;
         AxisAlignedBB box = particle.getBoundingBox();
+        double minX = box.minX;
+        double minY = box.minY;
+        double minZ = box.minZ;
+        double maxX = box.maxX;
+        double maxY = box.maxY;
+        double maxZ = box.maxZ;
+        if (particle instanceof ParticleAccessor acc) {
+            double px = acc.aureum$getPosX();
+            double py = acc.aureum$getPosY();
+            double pz = acc.aureum$getPosZ();
+            double half = Math.max(0.5, Math.abs(acc.aureum$getScale()) * 0.25);
+            minX = Math.min(minX, px - half);
+            minY = Math.min(minY, py - half);
+            minZ = Math.min(minZ, pz - half);
+            maxX = Math.max(maxX, px + half);
+            maxY = Math.max(maxY, py + half);
+            maxZ = Math.max(maxZ, pz + half);
+        }
         boolean visible = isParticleBoxVisible(
-                box.minX, box.minY, box.minZ,
-                box.maxX, box.maxY, box.maxZ,
+                minX, minY, minZ,
+                maxX, maxY, maxZ,
                 Particle.interpPosX, Particle.interpPosY, Particle.interpPosZ,
                 maxDist * maxDist,
                 frustum
@@ -85,7 +104,7 @@ public final class ParticleCullingManager {
         if (cx * cx + cy * cy + cz * cz > maxDistSq) {
             return false;
         }
-        float margin = 0.15f;
+        float margin = 0.25f;
         return frustum.isBoxVisible(
                 (float) (minX - camX) - margin, (float) (minY - camY) - margin, (float) (minZ - camZ) - margin,
                 (float) (maxX - camX) + margin, (float) (maxY - camY) + margin, (float) (maxZ - camZ) + margin

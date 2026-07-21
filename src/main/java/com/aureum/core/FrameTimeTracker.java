@@ -2,9 +2,6 @@ package com.aureum.core;
 
 import java.util.Arrays;
 
-/**
- * Single shared ring-buffer tracker for frame times, FPS, 1% lows, and P95/P99 latencies.
- */
 public final class FrameTimeTracker {
     private static final int SAMPLE_WINDOW = 120;
     private static final FrameTimeTracker INSTANCE = new FrameTimeTracker();
@@ -14,6 +11,7 @@ public final class FrameTimeTracker {
     private int sampleIndex = 0;
     private int sampleCount = 0;
     private long lastFrameNs = System.nanoTime();
+    private long lastFrameDtNs = 16_666_667L;
     private long lastRecordedFrameId = -1L;
 
     private int avgFps = 0;
@@ -30,10 +28,6 @@ public final class FrameTimeTracker {
         return INSTANCE;
     }
 
-    /**
-     * Records a new frame delta once per frame tick. Calling multiple times in the same frame is a no-op
-     * when guarded by the caller's monotonic frame ID or when called from a single per-frame hook.
-     */
     public void recordFrameOnce(long frameId) {
         if (frameId == lastRecordedFrameId) {
             return;
@@ -47,6 +41,7 @@ public final class FrameTimeTracker {
         long dt = now - lastFrameNs;
         lastFrameNs = now;
         if (dt > 0L && dt < 2_000_000_000L) {
+            lastFrameDtNs = dt;
             frameTimesNs[sampleIndex] = dt;
             sampleIndex = (sampleIndex + 1) % SAMPLE_WINDOW;
             if (sampleCount < SAMPLE_WINDOW) {
@@ -54,6 +49,10 @@ public final class FrameTimeTracker {
             }
             statsDirty = true;
         }
+    }
+
+    public double getLastFrameMs() {
+        return lastFrameDtNs / 1_000_000.0;
     }
 
     public boolean hasSamples() {

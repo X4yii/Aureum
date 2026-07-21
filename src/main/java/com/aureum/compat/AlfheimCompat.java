@@ -76,7 +76,6 @@ public final class AlfheimCompat {
                 consecutiveFlushFailures++;
             }
         }
-        // Universal fallback (works with Alfheim, Phosphor, and vanilla): triggers lazy lighting flush.
         if (alfheimPresent) {
             BlockPos probe = new BlockPos(baseX + 8, Math.max(0, Math.min(255, baseY + 8)), baseZ + 8);
             world.getLightFor(EnumSkyBlock.BLOCK, probe);

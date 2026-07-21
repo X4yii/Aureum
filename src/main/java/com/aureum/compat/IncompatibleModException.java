@@ -7,9 +7,6 @@ import net.minecraftforge.fml.client.CustomModLoadingErrorDisplayException;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Controlled crash screen displayed when incompatible render mods are present.
- */
 public final class IncompatibleModException extends CustomModLoadingErrorDisplayException {
     private final List<IncompatibleModRegistry.IncompatibleEntry> conflicts;
 
