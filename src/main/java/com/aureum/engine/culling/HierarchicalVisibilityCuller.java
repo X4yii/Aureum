@@ -6,6 +6,8 @@ import com.aureum.engine.EngineConstants;
 import com.aureum.engine.backend.CameraState;
 import com.aureum.engine.meshing.FacingBucket;
 
+import java.util.Arrays;
+
 public final class HierarchicalVisibilityCuller {
     private static final int MAX_DIAMETER = EngineConstants.MAX_RENDER_DISTANCE * 2 + 3;
     private static final int GRID_Y = EngineConstants.WORLD_SECTIONS_Y;
@@ -15,13 +17,24 @@ public final class HierarchicalVisibilityCuller {
     private static final int REGION_SHIFT_Z = EngineConstants.REGION_SHIFT_Z;
     private static final int MAX_REGIONS_XZ = ((EngineConstants.MAX_RENDER_DISTANCE * 2 + 1) >> REGION_SHIFT_X) + 3;
     private static final int REGIONS_Y = GRID_Y >>> REGION_SHIFT_Y;
+    private static final float FRUSTUM_OVERSIZE_MARGIN = 8.0f;
 
-    // 6-bit outgoing face mask per section in the current frame's DP grid (0 = unvisited, bit 6 = visited).
-    private static final byte VISITED_FLAG = 0x40;
-    private final byte[] outMaskGrid = new byte[GRID_SIZE];
-    private final int[] occludedX = new int[GRID_SIZE];
-    private final int[] occludedY = new int[GRID_SIZE];
-    private final int[] occludedZ = new int[GRID_SIZE];
+    private static final int[] DX = {0, 0, -1, 1, 0, 0};
+    private static final int[] DY = {0, 0, 0, 0, -1, 1};
+    private static final int[] DZ = {-1, 1, 0, 0, 0, 0};
+    private static final int[] OPPOSITE = {
+            SectionVisibility.SOUTH,
+            SectionVisibility.NORTH,
+            SectionVisibility.EAST,
+            SectionVisibility.WEST,
+            SectionVisibility.UP,
+            SectionVisibility.DOWN
+    };
+
+    private final byte[] enteredFaceMask = new byte[GRID_SIZE];
+    private final byte[] emittedFlag = new byte[GRID_SIZE];
+    private final byte[] inQueueFlag = new byte[GRID_SIZE];
+    private final int[] bfsQueue = new int[GRID_SIZE];
     private final byte[] regionFrustumCache = new byte[MAX_REGIONS_XZ * REGIONS_Y * MAX_REGIONS_XZ];
 
     private final int[] reachableX = new int[GRID_SIZE];
@@ -37,7 +50,6 @@ public final class HierarchicalVisibilityCuller {
         cachedRadius = -1;
     }
 
-    // Precomputed 6x6 -> 6-bit transition table: TRANSITION[inFace][visMaskLow?]: computed inline via bit shifts.
     private static int outFacesForInFace(long visMask, int inFace) {
         return (int) ((visMask >>> (inFace * 6)) & 0x3FL);
     }
@@ -65,7 +77,8 @@ public final class HierarchicalVisibilityCuller {
         int radius = Math.max(1, Math.min(EngineConstants.MAX_RENDER_DISTANCE, renderDistanceChunks));
         int diameter = radius * 2 + 1;
         int startCx = camera.chunkX();
-        int startSy = Math.max(0, Math.min(15, camera.sectionY()));
+        int rawStartSy = camera.sectionY();
+        int startSy = Math.max(0, Math.min(GRID_Y - 1, rawStartSy));
         int startCz = camera.chunkZ();
         int minCx = startCx - radius;
         int minCz = startCz - radius;
@@ -78,17 +91,17 @@ public final class HierarchicalVisibilityCuller {
         double fCamY = fCam.y();
         double fCamZ = fCam.z();
 
+        int effectiveStartKeySy = rawStartSy < 0 ? -1 : (rawStartSy >= GRID_Y ? GRID_Y : startSy);
         boolean needRebuild = rebuildOcclusion
                 || radius != cachedRadius
                 || startCx != cachedStartCx
-                || startSy != cachedStartSy
+                || effectiveStartKeySy != cachedStartSy
                 || startCz != cachedStartCz;
         if (needRebuild) {
-            rebuildOcclusionGraph(startCx, startSy, startCz, radius, diameter, minCx, minCz, visibilityLookup);
+            rebuildOcclusionGraph(startCx, rawStartSy, startSy, startCz, radius, diameter, minCx, minCz, visibilityLookup);
+            cachedStartSy = effectiveStartKeySy;
         }
 
-        // Pre-classify active RenderRegions (8x4x8 sections = 128x64x128 blocks) against the frustum
-        // so INSIDE regions skip all 256 per-section tests and OUTSIDE regions are rejected immediately.
         int minRegX = minCx >> REGION_SHIFT_X;
         int maxRegX = (startCx + radius) >> REGION_SHIFT_X;
         int minRegZ = minCz >> REGION_SHIFT_Z;
@@ -97,17 +110,17 @@ public final class HierarchicalVisibilityCuller {
         int regSpanZ = maxRegZ - minRegZ + 1;
         if (frustum != null) {
             for (int ry = 0; ry < REGIONS_Y; ry++) {
-                float rMinY = (float) ((ry << (REGION_SHIFT_Y + 4)) - fCamY);
-                float rMaxY = rMinY + 64.0f;
+                float rMinY = (float) ((ry << (REGION_SHIFT_Y + 4)) - fCamY) - FRUSTUM_OVERSIZE_MARGIN;
+                float rMaxY = rMinY + EngineConstants.REGION_BLOCKS_Y + FRUSTUM_OVERSIZE_MARGIN * 2.0f;
                 int ryBase = ry * regSpanZ;
                 for (int rz = 0; rz < regSpanZ; rz++) {
-                    float rMinZ = (float) (((minRegZ + rz) << (REGION_SHIFT_Z + 4)) - fCamZ);
-                    float rMaxZ = rMinZ + 128.0f;
+                    float rMinZ = (float) (((minRegZ + rz) << (REGION_SHIFT_Z + 4)) - fCamZ) - FRUSTUM_OVERSIZE_MARGIN;
+                    float rMaxZ = rMinZ + EngineConstants.REGION_BLOCKS_Z + FRUSTUM_OVERSIZE_MARGIN * 2.0f;
                     int ryzBase = (ryBase + rz) * regSpanX;
                     for (int rx = 0; rx < regSpanX; rx++) {
-                        float rMinX = (float) (((minRegX + rx) << (REGION_SHIFT_X + 4)) - fCamX);
-                        regionFrustumCache[ryzBase + rx] = (byte) frustum.classifyBox(
-                                rMinX, rMinY, rMinZ, rMinX + 128.0f, rMaxY, rMaxZ);
+                        float rMinX = (float) (((minRegX + rx) << (REGION_SHIFT_X + 4)) - fCamX) - FRUSTUM_OVERSIZE_MARGIN;
+                        float rMaxX = rMinX + EngineConstants.REGION_BLOCKS_X + FRUSTUM_OVERSIZE_MARGIN * 2.0f;
+                        regionFrustumCache[ryzBase + rx] = (byte) frustum.classifyBox(rMinX, rMinY, rMinZ, rMaxX, rMaxY, rMaxZ);
                     }
                 }
             }
@@ -127,10 +140,11 @@ public final class HierarchicalVisibilityCuller {
                     continue;
                 }
                 if (rClass == FrustumCuller.INTERSECT) {
-                    float minX = (float) ((cx << 4) - fCamX);
-                    float minY = (float) ((sy << 4) - fCamY);
-                    float minZ = (float) ((cz << 4) - fCamZ);
-                    if (!frustum.isBoxVisible(minX, minY, minZ, minX + 16f, minY + 16f, minZ + 16f)) {
+                    float minX = (float) ((cx << 4) - fCamX) - FRUSTUM_OVERSIZE_MARGIN;
+                    float minY = (float) ((sy << 4) - fCamY) - FRUSTUM_OVERSIZE_MARGIN;
+                    float minZ = (float) ((cz << 4) - fCamZ) - FRUSTUM_OVERSIZE_MARGIN;
+                    float span = EngineConstants.SECTION_SIZE + FRUSTUM_OVERSIZE_MARGIN * 2.0f;
+                    if (!frustum.isBoxVisible(minX, minY, minZ, minX + span, minY + span, minZ + span)) {
                         continue;
                     }
                 }
@@ -143,191 +157,114 @@ public final class HierarchicalVisibilityCuller {
     }
 
     private void rebuildOcclusionGraph(
-            int startCx, int startSy, int startCz,
+            int startCx, int rawStartSy, int startSy, int startCz,
             int radius, int diameter, int minCx, int minCz,
             SectionPosKey.VisibilityLookup visibilityLookup
     ) {
         IOcclusionHintProvider hints = AureumSpiRegistry.getOcclusionHintProvider();
 
-        // Clear only the active slice of outMaskGrid & visitedGrid
-        int activeCells = diameter * diameter * GRID_Y;
-        java.util.Arrays.fill(outMaskGrid, 0, activeCells, (byte) 0);
+        int planeSize = diameter * diameter;
+        int activeCells = planeSize * GRID_Y;
+        Arrays.fill(enteredFaceMask, 0, activeCells, (byte) 0);
+        Arrays.fill(emittedFlag, 0, activeCells, (byte) 0);
+        Arrays.fill(inQueueFlag, 0, activeCells, (byte) 0);
 
-        int startIdx = ((startSy * diameter) + (startCz - minCz)) * diameter + (startCx - minCx);
-        outMaskGrid[startIdx] = (byte) (0x3F | VISITED_FLAG); // Camera section can exit through all 6 faces
+        int head = 0;
+        int tail = 0;
         int outCount = 0;
-        int occludedCount = 0;
 
-        if (!hints.isSectionKnownOccludedOrEmpty(startCx, startSy, startCz)) {
-            reachableX[outCount] = startCx;
-            reachableY[outCount] = startSy;
-            reachableZ[outCount] = startCz;
-            outCount++;
+        if (rawStartSy < 0 || rawStartSy >= GRID_Y) {
+            int boundarySy = rawStartSy < 0 ? 0 : (GRID_Y - 1);
+            byte entryBit = (byte) (1 << (rawStartSy < 0 ? SectionVisibility.DOWN : SectionVisibility.UP));
+            int yBase = boundarySy * planeSize;
+            for (int rz = 0; rz < diameter; rz++) {
+                int zBase = yBase + rz * diameter;
+                for (int rx = 0; rx < diameter; rx++) {
+                    int idx = zBase + rx;
+                    enteredFaceMask[idx] = entryBit;
+                    inQueueFlag[idx] = 1;
+                    bfsQueue[tail++] = idx;
+                }
+            }
+        } else {
+            int startIdx = (startSy * diameter + (startCz - minCz)) * diameter + (startCx - minCx);
+            enteredFaceMask[startIdx] = 0x3F;
+            inQueueFlag[startIdx] = 1;
+            bfsQueue[tail++] = startIdx;
         }
 
-        // Sweep each of the 8 octants monotonically outward (DAG topological order: no queue, no U-turns).
-        for (int sySign = -1; sySign <= 1; sySign += 2) {
-            int maxDy = sySign > 0 ? (15 - startSy) : startSy;
-            int outBitFromPrevY = sySign > 0 ? (1 << SectionVisibility.UP) : (1 << SectionVisibility.DOWN);
-            int inFaceY = sySign > 0 ? SectionVisibility.DOWN : SectionVisibility.UP;
+        while (head != tail) {
+            int idx = bfsQueue[head];
+            head++;
+            if (head == activeCells) {
+                head = 0;
+            }
+            inQueueFlag[idx] = 0;
 
-            for (int szSign = -1; szSign <= 1; szSign += 2) {
-                int outBitFromPrevZ = szSign > 0 ? (1 << SectionVisibility.SOUTH) : (1 << SectionVisibility.NORTH);
-                int inFaceZ = szSign > 0 ? SectionVisibility.NORTH : SectionVisibility.SOUTH;
+            int sy = idx / planeSize;
+            int rem = idx - sy * planeSize;
+            int rz = rem / diameter;
+            int rx = rem - rz * diameter;
+            int cx = minCx + rx;
+            int cz = minCz + rz;
 
-                for (int sxSign = -1; sxSign <= 1; sxSign += 2) {
-                    int outBitFromPrevX = sxSign > 0 ? (1 << SectionVisibility.EAST) : (1 << SectionVisibility.WEST);
-                    int inFaceX = sxSign > 0 ? SectionVisibility.WEST : SectionVisibility.EAST;
+            if (hints.isSectionKnownOccludedOrEmpty(cx, sy, cz)) {
+                continue;
+            }
 
-                    for (int dy = 0; dy <= maxDy; dy++) {
-                        int sy = startSy + dy * sySign;
-                        int yBase = sy * diameter;
+            if (emittedFlag[idx] == 0) {
+                emittedFlag[idx] = 1;
+                reachableX[outCount] = cx;
+                reachableY[outCount] = sy;
+                reachableZ[outCount] = cz;
+                outCount++;
+            }
 
-                        for (int dz = 0; dz <= radius; dz++) {
-                            int cz = startCz + dz * szSign;
-                            int rz = cz - minCz;
-                            int yzBase = (yBase + rz) * diameter;
+            int entered = enteredFaceMask[idx] & 0x3F;
+            int outBits;
+            if (cx == startCx && sy == startSy && cz == startCz && rawStartSy >= 0 && rawStartSy < GRID_Y) {
+                outBits = 0x3F;
+            } else {
+                long visMask = visibilityLookup != null
+                        ? visibilityLookup.getVisibilityMask(cx, sy, cz)
+                        : SectionVisibility.ALL_VISIBLE;
+                outBits = 0;
+                for (int f = 0; f < 6; f++) {
+                    if ((entered & (1 << f)) != 0) {
+                        outBits |= outFacesForInFace(visMask, f);
+                    }
+                }
+            }
 
-                            for (int dx = 0; dx <= radius; dx++) {
-                                if (dx == 0 && dy == 0 && dz == 0) {
-                                    continue;
-                                }
-                                // Skip axes already covered by the positive-step octants to avoid double-visiting axis planes
-                                if ((dx == 0 && sxSign < 0) || (dz == 0 && szSign < 0) || (dy == 0 && sySign < 0)) {
-                                    continue;
-                                }
-
-                                int cx = startCx + dx * sxSign;
-                                int rx = cx - minCx;
-                                int idx = yzBase + rx;
-
-                                int enteredFaces = 0;
-                                if (dx > 0) {
-                                    int prevXIdx = idx - sxSign;
-                                    if ((outMaskGrid[prevXIdx] & outBitFromPrevX) != 0) {
-                                        enteredFaces |= (1 << inFaceX);
-                                    }
-                                }
-                                if (dz > 0) {
-                                    int prevZIdx = idx - szSign * diameter;
-                                    if ((outMaskGrid[prevZIdx] & outBitFromPrevZ) != 0) {
-                                        enteredFaces |= (1 << inFaceZ);
-                                    }
-                                }
-                                if (dy > 0) {
-                                    int prevYIdx = idx - sySign * diameter * diameter;
-                                    if ((outMaskGrid[prevYIdx] & outBitFromPrevY) != 0) {
-                                        enteredFaces |= (1 << inFaceY);
-                                    }
-                                }
-
-                                if (enteredFaces == 0) {
-                                    occludedX[occludedCount] = cx;
-                                    occludedY[occludedCount] = sy;
-                                    occludedZ[occludedCount] = cz;
-                                    occludedCount++;
-                                    continue;
-                                }
-                                if (hints.isSectionKnownOccludedOrEmpty(cx, sy, cz)) {
-                                    continue;
-                                }
-
-                                long visMask = visibilityLookup != null
-                                        ? visibilityLookup.getVisibilityMask(cx, sy, cz)
-                                        : SectionVisibility.ALL_VISIBLE;
-
-                                int outBits = 0;
-                                if ((enteredFaces & (1 << inFaceX)) != 0) {
-                                    outBits |= outFacesForInFace(visMask, inFaceX);
-                                }
-                                if ((enteredFaces & (1 << inFaceZ)) != 0) {
-                                    outBits |= outFacesForInFace(visMask, inFaceZ);
-                                }
-                                if ((enteredFaces & (1 << inFaceY)) != 0) {
-                                    outBits |= outFacesForInFace(visMask, inFaceY);
-                                }
-                                outMaskGrid[idx] = (byte) (outBits | VISITED_FLAG);
-
-                                reachableX[outCount] = cx;
-                                reachableY[outCount] = sy;
-                                reachableZ[outCount] = cz;
-                                outCount++;
-                            }
+            for (int f = 0; f < 6; f++) {
+                if ((outBits & (1 << f)) == 0) {
+                    continue;
+                }
+                int nrx = rx + DX[f];
+                int nsy = sy + DY[f];
+                int nrz = rz + DZ[f];
+                if (nrx < 0 || nrx >= diameter || nsy < 0 || nsy >= GRID_Y || nrz < 0 || nrz >= diameter) {
+                    continue;
+                }
+                int nIdx = (nsy * diameter + nrz) * diameter + nrx;
+                int oppBit = 1 << OPPOSITE[f];
+                int prevEntered = enteredFaceMask[nIdx] & 0x3F;
+                if ((prevEntered & oppBit) == 0) {
+                    enteredFaceMask[nIdx] = (byte) (prevEntered | oppBit);
+                    if (inQueueFlag[nIdx] == 0) {
+                        inQueueFlag[nIdx] = 1;
+                        bfsQueue[tail] = nIdx;
+                        tail++;
+                        if (tail == activeCells) {
+                            tail = 0;
                         }
                     }
                 }
             }
         }
 
-        // Lateral relaxation pass for sections behind opaque pillars that are reachable sideways/from above
-        boolean changed = true;
-        for (int pass = 0; pass < 2 && changed && occludedCount > 0; pass++) {
-            changed = false;
-            int remaining = 0;
-            for (int i = 0; i < occludedCount; i++) {
-                int cx = occludedX[i];
-                int sy = occludedY[i];
-                int cz = occludedZ[i];
-                int rx = cx - minCx;
-                int rz = cz - minCz;
-                int idx = ((sy * diameter) + rz) * diameter + rx;
-                if ((outMaskGrid[idx] & VISITED_FLAG) != 0) {
-                    continue;
-                }
-
-                int entered = 0;
-                if (rx > 0 && (outMaskGrid[idx - 1] & (1 << SectionVisibility.EAST)) != 0) {
-                    entered |= (1 << SectionVisibility.WEST);
-                }
-                if (rx + 1 < diameter && (outMaskGrid[idx + 1] & (1 << SectionVisibility.WEST)) != 0) {
-                    entered |= (1 << SectionVisibility.EAST);
-                }
-                if (rz > 0 && (outMaskGrid[idx - diameter] & (1 << SectionVisibility.SOUTH)) != 0) {
-                    entered |= (1 << SectionVisibility.NORTH);
-                }
-                if (rz + 1 < diameter && (outMaskGrid[idx + diameter] & (1 << SectionVisibility.NORTH)) != 0) {
-                    entered |= (1 << SectionVisibility.SOUTH);
-                }
-                if (sy > 0 && (outMaskGrid[idx - diameter * diameter] & (1 << SectionVisibility.UP)) != 0) {
-                    entered |= (1 << SectionVisibility.DOWN);
-                }
-                if (sy + 1 < GRID_Y && (outMaskGrid[idx + diameter * diameter] & (1 << SectionVisibility.DOWN)) != 0) {
-                    entered |= (1 << SectionVisibility.UP);
-                }
-
-                if (entered == 0) {
-                    occludedX[remaining] = cx;
-                    occludedY[remaining] = sy;
-                    occludedZ[remaining] = cz;
-                    remaining++;
-                    continue;
-                }
-                changed = true;
-                if (hints.isSectionKnownOccludedOrEmpty(cx, sy, cz)) {
-                    continue;
-                }
-                long visMask = visibilityLookup != null
-                        ? visibilityLookup.getVisibilityMask(cx, sy, cz)
-                        : SectionVisibility.ALL_VISIBLE;
-                int outBits = 0;
-                for (int f = 0; f < 6; f++) {
-                    if ((entered & (1 << f)) != 0) {
-                        outBits |= outFacesForInFace(visMask, f);
-                    }
-                }
-                outMaskGrid[idx] = (byte) (outBits | VISITED_FLAG);
-
-                reachableX[outCount] = cx;
-                reachableY[outCount] = sy;
-                reachableZ[outCount] = cz;
-                outCount++;
-            }
-            occludedCount = remaining;
-        }
-
         this.reachableCount = outCount;
         this.cachedStartCx = startCx;
-        this.cachedStartSy = startSy;
         this.cachedStartCz = startCz;
         this.cachedRadius = radius;
     }

@@ -1,8 +1,5 @@
 package com.aureum.engine;
 
-/**
- * Single source of truth for world layout, region sizing, rendering limits, and frame buffering constants.
- */
 public final class EngineConstants {
     public static final int SECTION_SHIFT = 4;
     public static final int SECTION_SIZE = 1 << SECTION_SHIFT;

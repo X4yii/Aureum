@@ -20,8 +20,16 @@ public final class FrustumCuller {
     }
 
     private void setPlane(int idx, float a, float b, float c, float d) {
-        float invLen = (float) (1.0 / Math.sqrt(a * a + b * b + c * c));
+        double lenSq = (double) a * a + (double) b * b + (double) c * c;
         int off = idx * 4;
+        if (lenSq < 1e-12 || !Double.isFinite(lenSq)) {
+            planes[off] = 0.0f;
+            planes[off + 1] = 0.0f;
+            planes[off + 2] = 0.0f;
+            planes[off + 3] = 1.0f;
+            return;
+        }
+        float invLen = (float) (1.0 / Math.sqrt(lenSq));
         planes[off] = a * invLen;
         planes[off + 1] = b * invLen;
         planes[off + 2] = c * invLen;

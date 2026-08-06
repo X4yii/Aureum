@@ -29,6 +29,6 @@ public final class SectionPosKey {
     }
 
     public static int unpackSectionY(long key) {
-        return (int) (key & 0xFFFL);
+        return (int) ((key << 52) >> 52);
     }
 }

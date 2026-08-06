@@ -50,7 +50,6 @@ public final class ChunkLoadScheduler {
 
     @FunctionalInterface
     public interface RadialChunkPredicate {
-        /** Return false to stop iteration early. */
         boolean test(int chunkX, int chunkZ);
     }
 
@@ -79,10 +78,6 @@ public final class ChunkLoadScheduler {
         return true;
     }
 
-    /**
-     * Scans a bounded window of radial offsets starting at startCursor, returning the next cursor.
-     * Used by the lightweight border watchdog to guarantee no loaded chunk is ever missed.
-     */
     public static int scanRadialWindow(
             int centerCx, int centerCz, int radius,
             int startCursor, int maxSteps,
@@ -203,32 +198,55 @@ public final class ChunkLoadScheduler {
     }
 
     private void quickSort(int low, int high) {
-        if (low >= high) {
-            return;
-        }
-        double pivot = scores[order[(low + high) >>> 1]];
-        int i = low;
-        int j = high;
-        while (i <= j) {
-            while (scores[order[i]] < pivot) {
-                i++;
+        while (high - low > 15) {
+            int mid = (low + high) >>> 1;
+            double a = scores[order[low]];
+            double b = scores[order[mid]];
+            double c = scores[order[high]];
+            double pivot;
+            if (a <= b) {
+                pivot = (b <= c) ? b : Math.max(a, c);
+            } else {
+                pivot = (a <= c) ? a : Math.max(b, c);
             }
-            while (scores[order[j]] > pivot) {
+            int i = low;
+            int j = high;
+            while (i <= j) {
+                while (scores[order[i]] < pivot) {
+                    i++;
+                }
+                while (scores[order[j]] > pivot) {
+                    j--;
+                }
+                if (i <= j) {
+                    int tmp = order[i];
+                    order[i] = order[j];
+                    order[j] = tmp;
+                    i++;
+                    j--;
+                }
+            }
+            if (j - low < high - i) {
+                if (low < j) {
+                    quickSort(low, j);
+                }
+                low = i;
+            } else {
+                if (i < high) {
+                    quickSort(i, high);
+                }
+                high = j;
+            }
+        }
+        for (int i = low + 1; i <= high; i++) {
+            int key = order[i];
+            double keyScore = scores[key];
+            int j = i - 1;
+            while (j >= low && scores[order[j]] > keyScore) {
+                order[j + 1] = order[j];
                 j--;
             }
-            if (i <= j) {
-                int tmp = order[i];
-                order[i] = order[j];
-                order[j] = tmp;
-                i++;
-                j--;
-            }
-        }
-        if (low < j) {
-            quickSort(low, j);
-        }
-        if (i < high) {
-            quickSort(i, high);
+            order[j + 1] = key;
         }
     }
 }
