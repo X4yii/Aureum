@@ -8,9 +8,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
-/**
- * Shared GLSL resource loader, shader compiler, and program linker.
- */
 public final class GlShaderUtils {
     private GlShaderUtils() {
     }
@@ -24,6 +21,29 @@ public final class GlShaderUtils {
         } catch (IOException e) {
             throw new IllegalStateException("Failed reading shader resource: " + path, e);
         }
+    }
+
+    public static String injectDefines(String source, String definesBlock) {
+        if (definesBlock == null || definesBlock.isEmpty()) {
+            return source;
+        }
+        String[] lines = source.split("\n");
+        StringBuilder preamble = new StringBuilder(source.length() + definesBlock.length() + 16);
+        int bodyStart = 0;
+        for (int i = 0; i < lines.length; i++) {
+            String trimmed = lines[i].trim();
+            if (trimmed.startsWith("#version") || trimmed.startsWith("#extension") || trimmed.isEmpty()) {
+                preamble.append(lines[i]).append('\n');
+                bodyStart = i + 1;
+            } else {
+                break;
+            }
+        }
+        preamble.append(definesBlock).append('\n');
+        for (int i = bodyStart; i < lines.length; i++) {
+            preamble.append(lines[i]).append('\n');
+        }
+        return preamble.toString();
     }
 
     public static int compileShader(int type, String src) {
@@ -40,7 +60,13 @@ public final class GlShaderUtils {
 
     public static int linkProgram(String vertSrc, String fragSrc) {
         int vert = compileShader(GL20.GL_VERTEX_SHADER, vertSrc);
-        int frag = compileShader(GL20.GL_FRAGMENT_SHADER, fragSrc);
+        int frag;
+        try {
+            frag = compileShader(GL20.GL_FRAGMENT_SHADER, fragSrc);
+        } catch (RuntimeException e) {
+            GL20.glDeleteShader(vert);
+            throw e;
+        }
 
         int programId = GL20.glCreateProgram();
         GL20.glAttachShader(programId, vert);

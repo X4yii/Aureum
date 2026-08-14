@@ -14,21 +14,21 @@ uniform sampler2D uLightmap;
 #ifdef ALPHA_CUTOUT
 uniform float uAlphaCutoff;
 #endif
+uniform int uForceOpaqueAlpha;
 uniform vec4 uFogColor;
 
 out vec4 fragColor;
 
 void main() {
     vec4 tex = texture(uBlockAtlas, vTexCoord);
+    float alpha = tex.a * vColor.a;
 #ifdef ALPHA_CUTOUT
-    if (tex.a < uAlphaCutoff) {
+    if (alpha < uAlphaCutoff) {
         discard;
     }
 #endif
 
     vec3 light = texture(uLightmap, vLightCoord).rgb;
-    vec4 color = vec4(tex.rgb * vColor.rgb * light, tex.a * vColor.a);
-    color.rgb = mix(uFogColor.rgb, color.rgb, vFogFactor);
-
-    fragColor = color;
+    vec3 rgb = mix(uFogColor.rgb, tex.rgb * vColor.rgb * light, vFogFactor);
+    fragColor = vec4(rgb, uForceOpaqueAlpha != 0 ? 1.0 : alpha);
 }

@@ -11,9 +11,6 @@ import it.unimi.dsi.fastutil.longs.LongArrayList;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Owns active RenderRegions, visible region collection/sorting, and VRAM budget eviction.
- */
 final class RegionStorageManager {
     private final Long2ObjectOpenHashMap<RenderRegion> regions = new Long2ObjectOpenHashMap<>(64);
     private final List<RenderRegion> visibleRegions = new ArrayList<>(64);
@@ -122,7 +119,8 @@ final class RegionStorageManager {
             ChunkRenderBackend.SectionMeshData mesh,
             SharedIndexBuffer sharedIbo,
             StagingUploadBuffer stagingBuffer,
-            int currentFrameSlot
+            long deferFrameId,
+            boolean useDsa
     ) {
         long regionKey = RenderRegion.packRegionKey(chunkX, sectionY, chunkZ);
         long sectionKey = SectionPosKey.packKey(chunkX, sectionY, chunkZ);
@@ -137,27 +135,50 @@ final class RegionStorageManager {
 
         RenderRegion region = regions.get(regionKey);
         if (region == null) {
-            region = new RenderRegion(
+            region = RenderRegion.create(
                     Math.floorDiv(chunkX, EngineConstants.REGION_SIZE_X),
                     Math.floorDiv(sectionY, EngineConstants.REGION_SIZE_Y),
                     Math.floorDiv(chunkZ, EngineConstants.REGION_SIZE_Z),
-                    sharedIbo
+                    sharedIbo,
+                    useDsa
             );
+            if (region == null) {
+                failedAllocationsTotal++;
+                return;
+            }
             regions.put(regionKey, region);
         }
-        if (!region.uploadSection(sectionKey, mesh, stagingBuffer, currentFrameSlot)) {
+        if (!region.uploadSection(sectionKey, mesh, stagingBuffer, deferFrameId)) {
             failedAllocationsTotal++;
+            if (region.isEmpty()) {
+                regions.remove(regionKey);
+                if (cachedRegion == region) {
+                    cachedRegion = null;
+                    cachedRegionKey = Long.MIN_VALUE;
+                }
+                region.destroy();
+            }
         }
     }
 
-    void removeSection(int chunkX, int sectionY, int chunkZ, int currentFrameSlot) {
+    void removeSection(int chunkX, int sectionY, int chunkZ, long deferFrameId) {
         long regionKey = RenderRegion.packRegionKey(chunkX, sectionY, chunkZ);
         RenderRegion region = regions.get(regionKey);
         if (region == null) {
             return;
         }
         long sectionKey = SectionPosKey.packKey(chunkX, sectionY, chunkZ);
-        region.removeSection(sectionKey, currentFrameSlot);
+        boolean removed = region.removeSection(sectionKey, deferFrameId);
+        if (removed) {
+            if (region.visibleCount == 0) {
+                visibleRegions.remove(region);
+            }
+            int mask = 0;
+            for (int i = 0, n = visibleRegions.size(); i < n; i++) {
+                mask |= visibleRegions.get(i).visiblePassMask;
+            }
+            frameVisiblePassMask = mask;
+        }
         if (region.isEmpty()) {
             regions.remove(regionKey);
             visibleRegions.remove(region);
@@ -169,9 +190,9 @@ final class RegionStorageManager {
         }
     }
 
-    void flushDeferredFrees(int currentFrameSlot) {
+    void flushDeferredFrees(long completedFrameId) {
         for (RenderRegion region : regions.values()) {
-            region.flushDeferredFrees(currentFrameSlot);
+            region.flushDeferredFrees(completedFrameId);
         }
     }
 
@@ -254,6 +275,18 @@ final class RegionStorageManager {
             vram += r.getUsedVramBytes();
         }
         return vram;
+    }
+
+    long computeCapacityVramBytes() {
+        long vram = 0L;
+        for (RenderRegion r : regions.values()) {
+            vram += r.getCapacityVramBytes();
+        }
+        return vram;
+    }
+
+    long getVramBudgetBytes() {
+        return vramBudgetBytes;
     }
 
     void destroy() {

@@ -2,39 +2,35 @@ package com.aureum.engine.backend.gl45;
 
 import com.aureum.engine.EngineConstants;
 import org.lwjgl.opengl.GL15;
-import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
-import org.lwjgl.opengl.GL44;
 import org.lwjgl.opengl.GL45;
 import org.lwjgl.system.MemoryUtil;
 
-import java.nio.ByteBuffer;
-
 public final class StagingUploadBuffer {
     public static final int FRAMES_IN_FLIGHT = EngineConstants.FRAMES_IN_FLIGHT;
-    public static final int SLOT_BYTES = 8 * 1024 * 1024;
+    public static final int DEFAULT_SLOT_BYTES = 8 * 1024 * 1024;
+    private static final int MIN_SLOT_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_SLOT_BYTES = 16 * 1024 * 1024;
 
-    private int bufferId;
-    private ByteBuffer mapped;
-    private long mappedAddress;
+    private final PersistentGlBuffer buffer = new PersistentGlBuffer();
+    private int slotBytes = DEFAULT_SLOT_BYTES;
     private int activeFrameSlot = 0;
     private int slotCursor = 0;
     private boolean useDsa = false;
 
     public void initialize() {
-        initialize(false);
+        initialize(false, DEFAULT_SLOT_BYTES);
     }
 
     public void initialize(boolean useDsa) {
+        initialize(useDsa, DEFAULT_SLOT_BYTES);
+    }
+
+    public void initialize(boolean useDsa, int requestedSlotBytes) {
         this.useDsa = useDsa;
-        int flags = GL30.GL_MAP_WRITE_BIT | GL44.GL_MAP_PERSISTENT_BIT | GL44.GL_MAP_COHERENT_BIT;
-        long totalBytes = (long) SLOT_BYTES * FRAMES_IN_FLIGHT;
-        bufferId = GL15.glGenBuffers();
-        GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, bufferId);
-        GL44.glBufferStorage(GL31.GL_COPY_READ_BUFFER, totalBytes, flags);
-        mapped = GL30.glMapBufferRange(GL31.GL_COPY_READ_BUFFER, 0L, totalBytes, flags);
-        mappedAddress = MemoryUtil.memAddress(mapped);
-        GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, 0);
+        this.slotBytes = Math.min(MAX_SLOT_BYTES, Math.max(MIN_SLOT_BYTES, requestedSlotBytes));
+        long totalBytes = (long) slotBytes * FRAMES_IN_FLIGHT;
+        buffer.allocate(GL31.GL_COPY_READ_BUFFER, totalBytes);
     }
 
     public void beginFrame(int frameSlot) {
@@ -46,14 +42,18 @@ public final class StagingUploadBuffer {
         if (byteSize <= 0L) {
             return;
         }
-        int alignedSize = (int) ((byteSize + 15L) & ~15L);
-        if (bufferId != 0 && alignedSize <= SLOT_BYTES && slotCursor + alignedSize <= SLOT_BYTES) {
-            long ringByteOffset = (long) activeFrameSlot * SLOT_BYTES + slotCursor;
-            MemoryUtil.memCopy(srcAddress, mappedAddress + ringByteOffset, byteSize);
+        long alignedSizeLong = (byteSize + 15L) & ~15L;
+        if (buffer.isAllocated()
+                && alignedSizeLong > 0L
+                && alignedSizeLong <= slotBytes
+                && (long) slotCursor + alignedSizeLong <= slotBytes) {
+            int alignedSize = (int) alignedSizeLong;
+            long ringByteOffset = (long) activeFrameSlot * slotBytes + slotCursor;
+            MemoryUtil.memCopy(srcAddress, buffer.getMappedAddress() + ringByteOffset, byteSize);
             if (useDsa) {
-                GL45.glCopyNamedBufferSubData(bufferId, dstVboId, ringByteOffset, dstByteOffset, byteSize);
+                GL45.glCopyNamedBufferSubData(buffer.getBufferId(), dstVboId, ringByteOffset, dstByteOffset, byteSize);
             } else {
-                GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, bufferId);
+                GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, buffer.getBufferId());
                 GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, dstVboId);
                 GL31.glCopyBufferSubData(GL31.GL_COPY_READ_BUFFER, GL31.GL_COPY_WRITE_BUFFER, ringByteOffset, dstByteOffset, byteSize);
                 GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, 0);
@@ -70,13 +70,6 @@ public final class StagingUploadBuffer {
     }
 
     public void destroy() {
-        if (bufferId != 0) {
-            GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, bufferId);
-            GL15.glUnmapBuffer(GL31.GL_COPY_READ_BUFFER);
-            GL15.glDeleteBuffers(bufferId);
-            bufferId = 0;
-        }
-        mapped = null;
-        mappedAddress = 0L;
+        buffer.destroy();
     }
 }

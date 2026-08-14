@@ -2,10 +2,14 @@ package com.aureum.engine.backend.gl45;
 
 import com.aureum.AureumMod;
 import com.aureum.config.AureumConfig;
+import com.aureum.config.HardwareDetector;
 import com.aureum.features.dynamiclights.GpuLightVolume;
 import com.aureum.features.dynamiclights.UniformLightBuffer;
+import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL31;
+
+import java.util.Arrays;
 
 public final class ChunkShaderProgram {
     private ProgramVariant solidFastVariant;
@@ -18,45 +22,77 @@ public final class ChunkShaderProgram {
     }
 
     public void initialize(AureumConfig.DynamicLightMode lightMode) {
-        String baseVertSrc = GlShaderUtils.loadResource("/assets/aureum/shaders/chunk.vert");
+        String baseVertSrc = prepareBaseVertexSource(GlShaderUtils.loadResource("/assets/aureum/shaders/chunk.vert"));
         String baseFragSrc = GlShaderUtils.loadResource("/assets/aureum/shaders/chunk.frag");
 
-        solidFastVariant = linkVariant(baseVertSrc, baseFragSrc, false);
-        cutoutFastVariant = linkVariant(baseVertSrc, injectDefines(baseFragSrc, "#define ALPHA_CUTOUT"), true);
+        ProgramVariant nextSolidFast = null;
+        ProgramVariant nextCutoutFast = null;
+        ProgramVariant nextSolidLit = null;
+        ProgramVariant nextCutoutLit = null;
+        try {
+            nextSolidFast = linkVariant(baseVertSrc, baseFragSrc, false);
+            nextCutoutFast = linkVariant(baseVertSrc, GlShaderUtils.injectDefines(baseFragSrc, "#define ALPHA_CUTOUT"), true);
 
-        AureumConfig.DynamicLightMode effectiveMode = lightMode != null ? lightMode : AureumConfig.DynamicLightMode.REALTIME;
-        if (effectiveMode == AureumConfig.DynamicLightMode.OFF) {
-            solidLitVariant = solidFastVariant;
-            cutoutLitVariant = cutoutFastVariant;
-        } else {
-            String litVertSrc = injectDefines(baseVertSrc, "#define DYNAMIC_LIGHTS_VERTEX");
-            String litCutoutFragSrc = injectDefines(baseFragSrc, "#define ALPHA_CUTOUT");
-            solidLitVariant = linkVariant(litVertSrc, baseFragSrc, false);
-            cutoutLitVariant = linkVariant(litVertSrc, litCutoutFragSrc, true);
+            AureumConfig.DynamicLightMode effectiveMode = lightMode != null ? lightMode : AureumConfig.DynamicLightMode.REALTIME;
+            if (effectiveMode == AureumConfig.DynamicLightMode.OFF) {
+                nextSolidLit = nextSolidFast;
+                nextCutoutLit = nextCutoutFast;
+            } else {
+                String litVertSrc = GlShaderUtils.injectDefines(baseVertSrc, "#define DYNAMIC_LIGHTS_VERTEX");
+                String litCutoutFragSrc = GlShaderUtils.injectDefines(baseFragSrc, "#define ALPHA_CUTOUT");
+                nextSolidLit = linkVariant(litVertSrc, baseFragSrc, false);
+                nextCutoutLit = linkVariant(litVertSrc, litCutoutFragSrc, true);
+            }
+        } catch (RuntimeException e) {
+            deleteVariants(nextSolidFast, nextCutoutFast, nextSolidLit, nextCutoutLit);
+            throw e;
+        }
+
+        ProgramVariant oldSolidFast = this.solidFastVariant;
+        ProgramVariant oldCutoutFast = this.cutoutFastVariant;
+        ProgramVariant oldSolidLit = this.solidLitVariant;
+        ProgramVariant oldCutoutLit = this.cutoutLitVariant;
+        this.solidFastVariant = nextSolidFast;
+        this.cutoutFastVariant = nextCutoutFast;
+        this.solidLitVariant = nextSolidLit;
+        this.cutoutLitVariant = nextCutoutLit;
+        deleteVariants(oldSolidFast, oldCutoutFast, oldSolidLit, oldCutoutLit);
+    }
+
+    private static void deleteVariants(
+            ProgramVariant solidFast,
+            ProgramVariant cutoutFast,
+            ProgramVariant solidLit,
+            ProgramVariant cutoutLit
+    ) {
+        if (solidLit != null && solidLit != solidFast) {
+            GL20.glDeleteProgram(solidLit.programId);
+        }
+        if (cutoutLit != null && cutoutLit != cutoutFast) {
+            GL20.glDeleteProgram(cutoutLit.programId);
+        }
+        if (solidFast != null) {
+            GL20.glDeleteProgram(solidFast.programId);
+        }
+        if (cutoutFast != null) {
+            GL20.glDeleteProgram(cutoutFast.programId);
         }
     }
 
-    private static String injectDefines(String source, String definesBlock) {
-        if (definesBlock == null || definesBlock.isEmpty()) {
-            return source;
+    private static String prepareBaseVertexSource(String rawSrc) {
+        HardwareDetector.HardwareReport hw = AureumMod.getHardwareReport();
+        boolean useCore46 = hw != null && (hw.glMajor() > 4 || (hw.glMajor() == 4 && hw.glMinor() >= 6))
+                && !hw.hasArbDrawParametersExtension();
+        if (useCore46) {
+            return rawSrc
+                    .replace("#version 430 compatibility", "#version 460 compatibility")
+                    .replace("#extension GL_ARB_shader_draw_parameters : enable", "")
+                    .replace("gl_BaseInstanceARB", "gl_BaseInstance");
         }
-        String[] lines = source.split("\n");
-        StringBuilder preamble = new StringBuilder(source.length() + definesBlock.length() + 16);
-        int bodyStart = 0;
-        for (int i = 0; i < lines.length; i++) {
-            String trimmed = lines[i].trim();
-            if (trimmed.startsWith("#version") || trimmed.startsWith("#extension")) {
-                preamble.append(lines[i]).append('\n');
-                bodyStart = i + 1;
-            } else {
-                break;
-            }
-        }
-        preamble.append(definesBlock).append('\n');
-        for (int i = bodyStart; i < lines.length; i++) {
-            preamble.append(lines[i]).append('\n');
-        }
-        return preamble.toString();
+        return rawSrc.replace(
+                "#extension GL_ARB_shader_draw_parameters : enable",
+                "#extension GL_ARB_shader_draw_parameters : require"
+        );
     }
 
     public void bind(
@@ -67,6 +103,7 @@ public final class ChunkShaderProgram {
             int gridRelOx, int gridRelOy, int gridRelOz,
             int smoothLight,
             float alphaCutoff,
+            boolean forceOpaqueAlpha,
             int fogMode,
             float fogR, float fogG, float fogB,
             float fogStart, float fogEnd, float fogDensity,
@@ -76,7 +113,17 @@ public final class ChunkShaderProgram {
                 ? (useLitVariant ? cutoutLitVariant : cutoutFastVariant)
                 : (useLitVariant ? solidLitVariant : solidFastVariant);
         GL20.glUseProgram(variant.programId);
-        if (variant.lastCameraFrame != frameNumber) {
+
+        boolean cameraDirty = variant.lastCameraFrame != frameNumber
+                || variant.lastCamBlockX != camBlockX
+                || variant.lastCamBlockY != camBlockY
+                || variant.lastCamBlockZ != camBlockZ
+                || variant.lastCamFracX != camFracX
+                || variant.lastCamFracY != camFracY
+                || variant.lastCamFracZ != camFracZ
+                || !Arrays.equals(variant.lastMvp, mvpMatrix);
+
+        if (cameraDirty) {
             GL20.glUniformMatrix4fv(variant.uModelViewProj, false, mvpMatrix);
             GL20.glUniform3i(variant.uCameraBlock, camBlockX, camBlockY, camBlockZ);
             GL20.glUniform3f(variant.uCameraFrac, camFracX, camFracY, camFracZ);
@@ -86,11 +133,23 @@ public final class ChunkShaderProgram {
             if (variant.uSmoothLight >= 0) {
                 GL20.glUniform1i(variant.uSmoothLight, smoothLight);
             }
+            System.arraycopy(mvpMatrix, 0, variant.lastMvp, 0, 16);
+            variant.lastCamBlockX = camBlockX;
+            variant.lastCamBlockY = camBlockY;
+            variant.lastCamBlockZ = camBlockZ;
+            variant.lastCamFracX = camFracX;
+            variant.lastCamFracY = camFracY;
+            variant.lastCamFracZ = camFracZ;
             variant.lastCameraFrame = frameNumber;
         }
         if (variant.hasCutoff && variant.lastAlphaCutoff != alphaCutoff) {
             GL20.glUniform1f(variant.uAlphaCutoff, alphaCutoff);
             variant.lastAlphaCutoff = alphaCutoff;
+        }
+        int opaqueFlag = forceOpaqueAlpha ? 1 : 0;
+        if (variant.uForceOpaqueAlpha >= 0 && variant.lastForceOpaqueAlpha != opaqueFlag) {
+            GL20.glUniform1i(variant.uForceOpaqueAlpha, opaqueFlag);
+            variant.lastForceOpaqueAlpha = opaqueFlag;
         }
         if (variant.lastFogMode != fogMode
                 || variant.lastFogR != fogR || variant.lastFogG != fogG || variant.lastFogB != fogB
@@ -140,20 +199,24 @@ public final class ChunkShaderProgram {
         if (uboIdx != GL31.GL_INVALID_INDEX) {
             GL31.glUniformBlockBinding(programId, uboIdx, UniformLightBuffer.UBO_BINDING);
         }
+        int prevProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
         GL20.glUseProgram(programId);
-        if (uBlockAtlas >= 0) {
-            GL20.glUniform1i(uBlockAtlas, 0);
+        try {
+            if (uBlockAtlas >= 0) {
+                GL20.glUniform1i(uBlockAtlas, 0);
+            }
+            if (uLightmap >= 0) {
+                GL20.glUniform1i(uLightmap, 1);
+            }
+            if (uDynLightGrid >= 0) {
+                GL20.glUniform1i(uDynLightGrid, GpuLightVolume.DYN_LIGHT_TEX_UNIT);
+            }
+            if (uOpacityGrid >= 0) {
+                GL20.glUniform1i(uOpacityGrid, GpuLightVolume.OPACITY_TEX_UNIT);
+            }
+        } finally {
+            GL20.glUseProgram(prevProgram);
         }
-        if (uLightmap >= 0) {
-            GL20.glUniform1i(uLightmap, 1);
-        }
-        if (uDynLightGrid >= 0) {
-            GL20.glUniform1i(uDynLightGrid, GpuLightVolume.DYN_LIGHT_TEX_UNIT);
-        }
-        if (uOpacityGrid >= 0) {
-            GL20.glUniform1i(uOpacityGrid, GpuLightVolume.OPACITY_TEX_UNIT);
-        }
-        GL20.glUseProgram(0);
 
         return new ProgramVariant(
                 programId,
@@ -164,6 +227,7 @@ public final class ChunkShaderProgram {
                 GL20.glGetUniformLocation(programId, "uLightGridRelOrigin"),
                 GL20.glGetUniformLocation(programId, "uSmoothLight"),
                 hasCutoff ? GL20.glGetUniformLocation(programId, "uAlphaCutoff") : -1,
+                GL20.glGetUniformLocation(programId, "uForceOpaqueAlpha"),
                 GL20.glGetUniformLocation(programId, "uFogMode"),
                 GL20.glGetUniformLocation(programId, "uFogColor"),
                 GL20.glGetUniformLocation(programId, "uFogStart"),
@@ -181,6 +245,7 @@ public final class ChunkShaderProgram {
         final int uLightGridRelOrigin;
         final int uSmoothLight;
         final int uAlphaCutoff;
+        final int uForceOpaqueAlpha;
         final int uFogMode;
         final int uFogColor;
         final int uFogStart;
@@ -188,7 +253,11 @@ public final class ChunkShaderProgram {
         final int uFogDensity;
 
         long lastCameraFrame = -1L;
+        final float[] lastMvp = new float[16];
+        int lastCamBlockX = Integer.MIN_VALUE, lastCamBlockY = Integer.MIN_VALUE, lastCamBlockZ = Integer.MIN_VALUE;
+        float lastCamFracX = Float.NaN, lastCamFracY = Float.NaN, lastCamFracZ = Float.NaN;
         float lastAlphaCutoff = Float.NaN;
+        int lastForceOpaqueAlpha = -1;
         int lastFogMode = -1;
         float lastFogR = Float.NaN, lastFogG = Float.NaN, lastFogB = Float.NaN;
         float lastFogStart = Float.NaN, lastFogEnd = Float.NaN, lastFogDensity = Float.NaN;
@@ -202,6 +271,7 @@ public final class ChunkShaderProgram {
                 int uLightGridRelOrigin,
                 int uSmoothLight,
                 int uAlphaCutoff,
+                int uForceOpaqueAlpha,
                 int uFogMode,
                 int uFogColor,
                 int uFogStart,
@@ -216,6 +286,7 @@ public final class ChunkShaderProgram {
             this.uLightGridRelOrigin = uLightGridRelOrigin;
             this.uSmoothLight = uSmoothLight;
             this.uAlphaCutoff = uAlphaCutoff;
+            this.uForceOpaqueAlpha = uForceOpaqueAlpha;
             this.uFogMode = uFogMode;
             this.uFogColor = uFogColor;
             this.uFogStart = uFogStart;

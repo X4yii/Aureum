@@ -10,11 +10,6 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.util.ClassInheritanceMultiMap;
 import net.minecraft.world.chunk.Chunk;
 
-/**
- * Zero-overhead GPU dynamic light manager.
- * Evaluates a vertical capsule with a level-14 core plateau and linear 1-level-per-block decay
- * so both ground blocks and tall grass/cross vegetation match real placed torches 1:1.
- */
 public final class DynamicLightManager {
     public static final int MAX_LIGHTS = EngineConstants.MAX_DYNAMIC_LIGHTS;
     public static final double ENTITY_FEET_Y_OFFSET = 0.5;
@@ -53,14 +48,17 @@ public final class DynamicLightManager {
         double camY = camera.y();
         double camZ = camera.z();
 
-        // Anchor the viewEntity light directly to the exact frame camera origin (0 latency).
         Minecraft mc = Minecraft.getMinecraft();
         Entity viewEntity = mc != null ? mc.getRenderViewEntity() : null;
         if (viewEntity != null && !viewEntity.isDead) {
             int selfLevel = getEntityLightLevel(viewEntity);
             if (selfLevel > 0) {
                 selfLightLevel = Math.max(1, Math.min(15, selfLevel));
-                addLight(camX, camY + ENTITY_FEET_Y_OFFSET, camZ, selfLevel, 0.0, limit);
+                double sx = viewEntity.lastTickPosX + (viewEntity.posX - viewEntity.lastTickPosX) * partialTicks;
+                double sy = viewEntity.lastTickPosY + (viewEntity.posY - viewEntity.lastTickPosY) * partialTicks;
+                double sz = viewEntity.lastTickPosZ + (viewEntity.posZ - viewEntity.lastTickPosZ) * partialTicks;
+                double anchorY = DynamicLightSampler.computeSelfLightAnchorY(sy, viewEntity.getEyeHeight(), viewEntity.height);
+                addLight(sx, anchorY, sz, selfLevel, 0.0, limit);
             }
         }
 
@@ -224,88 +222,12 @@ public final class DynamicLightManager {
         return mask;
     }
 
-    /**
-     * Evaluates the continuous torch light level [0.0 .. 15.0] at world position (sampleX, sampleY, sampleZ).
-     * Uses a +-0.5 vertical capsule around (lx, ly, lz) and a 0.85 core plateau so both ground (y=64.0)
-     * and tall grass tips (y=65.0) in the torch block receive the full level-14 core brightness.
-     */
-    public static float evalTorchSmoothLight(float sampleX, float sampleY, float sampleZ, float lx, float ly, float lz, float level) {
-        return evalTorchSmoothLight(sampleX, sampleY, sampleZ, 0.0f, 1.0f, 0.0f, 0.0f, lx, ly, lz, level);
-    }
-
-    /**
-     * Evaluates the continuous torch light level [0.0 .. 15.0] with surface normal and diffuse flag awareness:
-     * - When diffuseFlag is below 0.5 (cross vegetation, tall grass, flowers, particles, entities): samples directly at
-     *   (sampleX, sampleY, sampleZ) with no normal offset and no backface penalty.
-     * - When diffuseFlag is at least 0.5 (full blocks, incomplete blocks like slabs/stairs/fences, translucent blocks, modded models):
-     *   offsets 0.32 blocks along the surface normal into the adjacent air voxel and attenuates faces pointing away from the light.
-     */
-    public static float evalTorchSmoothLight(
-            float sampleX, float sampleY, float sampleZ,
-            float nx, float ny, float nz, float diffuseFlag,
-            float lx, float ly, float lz, float level
-    ) {
-        float sx = sampleX;
-        float sy = sampleY;
-        float sz = sampleZ;
-        float backfacePenalty = 0.0f;
-        if (diffuseFlag >= 0.5f) {
-            sx += nx * 0.32f;
-            sy += ny * 0.32f;
-            sz += nz * 0.32f;
-            float toLx = lx - sampleX;
-            float toLy = ly - sampleY;
-            float toLz = lz - sampleZ;
-            float toLenSq = toLx * toLx + toLy * toLy + toLz * toLz;
-            if (toLenSq > 1e-4f) {
-                float invLen = (float) (1.0 / Math.sqrt(toLenSq));
-                float ndotl = (nx * toLx + ny * toLy + nz * toLz) * invLen;
-                if (ndotl < 0.0f) {
-                    backfacePenalty = -ndotl * 1.65f;
-                }
-            }
-        }
-        float dx = Math.abs(lx - sx);
-        float dy = Math.max(0.0f, Math.abs(ly - sy) - 0.5f);
-        float dz = Math.abs(lz - sz);
-        float horizEuclid = (float) Math.sqrt(dx * dx + dz * dz);
-        float horizManhattan = dx + dz;
-        float rawDist = horizEuclid * 0.45f + horizManhattan * 0.55f + dy + backfacePenalty;
-        float effectiveDist = Math.max(0.0f, rawDist - CORE_PLATEAU_RADIUS);
-        return Math.max(0.0f, level - effectiveDist);
-    }
-
     public float getContinuousLightLevelAt(double x, double y, double z) {
         return getContinuousLightLevelAt(x, y, z, null);
     }
 
     public float getContinuousLightLevelAt(double x, double y, double z, OpacityVolumeGrid opacityGrid) {
-        if (activeCount <= 0) {
-            return 0.0f;
-        }
-        float maxLight = 0.0f;
-        for (int i = 0; i < activeCount; i++) {
-            double adx = Math.abs(posX[i] - x);
-            double ady = Math.abs(posY[i] - y);
-            double adz = Math.abs(posZ[i] - z);
-            float effectiveDist = Math.max(0.0f, (float) (adx + ady + adz) - 0.5f);
-            float contrib = Math.max(0.0f, lightLevel[i] - effectiveDist);
-            if (contrib <= maxLight) {
-                continue;
-            }
-            if (opacityGrid != null) {
-                int atten = opacityGrid.computeRayOpacityAttenuation(posX[i], posY[i], posZ[i], x, y, z);
-                if (atten >= OpacityVolumeGrid.SOLID_OPACITY) {
-                    continue;
-                }
-                contrib = Math.max(0.0f, contrib - atten);
-                if (contrib <= maxLight) {
-                    continue;
-                }
-            }
-            maxLight = contrib;
-        }
-        return Math.max(0.0f, Math.min(15.0f, maxLight));
+        return DynamicLightSampler.evalContinuousLight(posX, posY, posZ, lightLevel, activeCount, x, y, z, opacityGrid);
     }
 
     public int getDynamicLightLevelAt(double x, double y, double z) {

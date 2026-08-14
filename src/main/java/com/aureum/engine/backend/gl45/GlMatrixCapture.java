@@ -6,9 +6,6 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 
-/**
- * Shared OpenGL Projection * ModelView matrix capture utility.
- */
 public final class GlMatrixCapture {
     private static final FloatBuffer PROJ_BUF = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder()).asFloatBuffer();
     private static final FloatBuffer MV_BUF = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder()).asFloatBuffer();
@@ -49,11 +46,33 @@ public final class GlMatrixCapture {
     }
 
     public static void extractCameraOffsetFromModelView(FloatBuffer mv, float[] outOffset3) {
+        float m00 = mv.get(0), m10 = mv.get(1), m20 = mv.get(2);
+        float m01 = mv.get(4), m11 = mv.get(5), m21 = mv.get(6);
+        float m02 = mv.get(8), m12 = mv.get(9), m22 = mv.get(10);
         float tx = mv.get(12);
         float ty = mv.get(13);
         float tz = mv.get(14);
-        outOffset3[0] = -(mv.get(0) * tx + mv.get(1) * ty + mv.get(2) * tz);
-        outOffset3[1] = -(mv.get(4) * tx + mv.get(5) * ty + mv.get(6) * tz);
-        outOffset3[2] = -(mv.get(8) * tx + mv.get(9) * ty + mv.get(10) * tz);
+
+        float c00 = m11 * m22 - m12 * m21;
+        float c01 = -(m10 * m22 - m12 * m20);
+        float c02 = m10 * m21 - m11 * m20;
+        float det = m00 * c00 + m01 * c01 + m02 * c02;
+        if (Math.abs(det) < 1e-6f) {
+            outOffset3[0] = -(m00 * tx + m10 * ty + m20 * tz);
+            outOffset3[1] = -(m01 * tx + m11 * ty + m21 * tz);
+            outOffset3[2] = -(m02 * tx + m12 * ty + m22 * tz);
+            return;
+        }
+        float invDet = 1.0f / det;
+        float c10 = -(m01 * m22 - m02 * m21);
+        float c11 = m00 * m22 - m02 * m20;
+        float c12 = -(m00 * m21 - m01 * m20);
+        float c20 = m01 * m12 - m02 * m11;
+        float c21 = -(m00 * m12 - m02 * m10);
+        float c22 = m00 * m11 - m01 * m10;
+
+        outOffset3[0] = -((c00 * tx + c10 * ty + c20 * tz) * invDet);
+        outOffset3[1] = -((c01 * tx + c11 * ty + c21 * tz) * invDet);
+        outOffset3[2] = -((c02 * tx + c12 * ty + c22 * tz) * invDet);
     }
 }

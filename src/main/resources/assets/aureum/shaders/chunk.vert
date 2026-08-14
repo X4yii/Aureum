@@ -183,11 +183,17 @@ void main() {
     vColor = aColor;
 
     float fogFactor = 1.0;
-    if (uFogMode == 1 && uFogEnd > uFogStart) {
-        float fogDist = length(relPos);
-        fogFactor = clamp(1.0 - smoothstep(uFogStart, uFogEnd, fogDist), 0.0, 1.0);
-        if (uFogDensity > 0.0 && uFogDensity != 1.0) {
-            fogFactor = pow(fogFactor, uFogDensity);
+    if (uFogMode == 1) {
+        if (uFogEnd <= uFogStart) {
+            fogFactor = 0.0;
+        } else {
+            float fogDist = length(relPos);
+            float t = clamp((fogDist - uFogStart) / (uFogEnd - uFogStart), 0.0, 1.0);
+            if (uFogDensity > 0.0 && abs(uFogDensity - 1.0) > 1e-4) {
+                fogFactor = pow(clamp(1.0 - smoothstep(0.0, 1.0, t), 0.0, 1.0), uFogDensity);
+            } else {
+                fogFactor = 1.0 - t;
+            }
         }
     } else if (uFogMode == 2) {
         float fogDist = max(length(relPos.xz), abs(relPos.y));

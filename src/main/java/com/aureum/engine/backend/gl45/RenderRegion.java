@@ -1,5 +1,6 @@
 package com.aureum.engine.backend.gl45;
 
+import com.aureum.AureumMod;
 import com.aureum.engine.EngineConstants;
 import com.aureum.engine.backend.ChunkRenderBackend;
 import com.aureum.engine.backend.RenderPassType;
@@ -13,7 +14,9 @@ import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
+import org.lwjgl.opengl.GL42;
 import org.lwjgl.opengl.GL44;
+import org.lwjgl.opengl.GL45;
 
 public final class RenderRegion {
     public static final int REGION_SIZE_X = EngineConstants.REGION_SIZE_X;
@@ -21,12 +24,15 @@ public final class RenderRegion {
     public static final int REGION_SIZE_Z = EngineConstants.REGION_SIZE_Z;
     public static final int MAX_SECTIONS = REGION_SIZE_X * REGION_SIZE_Y * REGION_SIZE_Z;
     public static final int DEFAULT_CAPACITY_VERTICES = 32_768;
+    public static final int MAX_CAPACITY_VERTICES = 16_777_216;
+    private static final int PASS_COUNT = RenderPassType.values().length;
 
     public final int regionX;
     public final int regionY;
     public final int regionZ;
 
     private final SharedIndexBuffer sharedIbo;
+    private final boolean useDsa;
     private final int vaoId;
     private int vboId;
     private final RegionVramAllocator allocator;
@@ -40,76 +46,128 @@ public final class RenderRegion {
     float sortDistSq = 0.0f;
     long lastUsedFrame = 0L;
 
-    public RenderRegion(int regionX, int regionY, int regionZ, SharedIndexBuffer sharedIbo) {
+    public static RenderRegion create(int regionX, int regionY, int regionZ, SharedIndexBuffer sharedIbo, boolean useDsa) {
+        int vao = GL30.glGenVertexArrays();
+        if (vao == 0) {
+            return null;
+        }
+        int vbo = createStorageBuffer(useDsa, (long) DEFAULT_CAPACITY_VERTICES * VertexFormat20B.STRIDE);
+        if (vbo == 0) {
+            GL30.glDeleteVertexArrays(vao);
+            return null;
+        }
+        RenderRegion region = new RenderRegion(regionX, regionY, regionZ, sharedIbo, useDsa, vao, vbo);
+        region.configureVao(vbo);
+        return region;
+    }
+
+    private RenderRegion(int regionX, int regionY, int regionZ, SharedIndexBuffer sharedIbo, boolean useDsa, int vaoId, int vboId) {
         this.regionX = regionX;
         this.regionY = regionY;
         this.regionZ = regionZ;
         this.sharedIbo = sharedIbo;
+        this.useDsa = useDsa;
         this.allocator = new RegionVramAllocator(DEFAULT_CAPACITY_VERTICES);
+        this.vaoId = vaoId;
+        this.vboId = vboId;
+    }
 
-        this.vaoId = GL30.glGenVertexArrays();
-        this.vboId = GL15.glGenBuffers();
-
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vboId);
-        GL44.glBufferStorage(
-                GL15.GL_ARRAY_BUFFER,
-                (long) DEFAULT_CAPACITY_VERTICES * VertexFormat20B.STRIDE,
-                GL44.GL_DYNAMIC_STORAGE_BIT
-        );
-        configureVao(vboId);
+    private static int createStorageBuffer(boolean useDsa, long byteSize) {
+        while (GL11.glGetError() != GL11.GL_NO_ERROR) {
+        }
+        int id;
+        if (useDsa) {
+            id = GL45.glCreateBuffers();
+            GL45.glNamedBufferStorage(id, byteSize, GL44.GL_DYNAMIC_STORAGE_BIT);
+        } else {
+            int prevCopyWrite = GL11.glGetInteger(GL42.GL_COPY_WRITE_BUFFER_BINDING);
+            id = GL15.glGenBuffers();
+            GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, id);
+            try {
+                GL44.glBufferStorage(GL31.GL_COPY_WRITE_BUFFER, byteSize, GL44.GL_DYNAMIC_STORAGE_BIT);
+            } finally {
+                GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, prevCopyWrite);
+            }
+        }
+        int err = GL11.glGetError();
+        if (err != GL11.GL_NO_ERROR || id == 0) {
+            if (id != 0) {
+                GL15.glDeleteBuffers(id);
+            }
+            return 0;
+        }
+        return id;
     }
 
     private void configureVao(int targetVbo) {
+        int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
+        int prevArrayBuf = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
         GL30.glBindVertexArray(vaoId);
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, targetVbo);
-        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, sharedIbo.getIboId());
+        try {
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, targetVbo);
+            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, sharedIbo.getIboId());
 
-        GL20.glEnableVertexAttribArray(0);
-        GL20.glVertexAttribPointer(0, 3, GL11.GL_UNSIGNED_SHORT, false, VertexFormat20B.STRIDE, VertexFormat20B.OFFSET_POS);
+            GL20.glEnableVertexAttribArray(0);
+            GL20.glVertexAttribPointer(0, 3, GL11.GL_UNSIGNED_SHORT, false, VertexFormat20B.STRIDE, VertexFormat20B.OFFSET_POS);
 
-        GL20.glEnableVertexAttribArray(1);
-        GL20.glVertexAttribPointer(1, 2, GL11.GL_UNSIGNED_BYTE, true, VertexFormat20B.STRIDE, VertexFormat20B.OFFSET_LIGHT);
+            GL20.glEnableVertexAttribArray(1);
+            GL20.glVertexAttribPointer(1, 2, GL11.GL_UNSIGNED_BYTE, true, VertexFormat20B.STRIDE, VertexFormat20B.OFFSET_LIGHT);
 
-        GL20.glEnableVertexAttribArray(2);
-        GL20.glVertexAttribPointer(2, 4, GL11.GL_UNSIGNED_BYTE, true, VertexFormat20B.STRIDE, VertexFormat20B.OFFSET_COLOR);
+            GL20.glEnableVertexAttribArray(2);
+            GL20.glVertexAttribPointer(2, 4, GL11.GL_UNSIGNED_BYTE, true, VertexFormat20B.STRIDE, VertexFormat20B.OFFSET_COLOR);
 
-        GL20.glEnableVertexAttribArray(3);
-        GL20.glVertexAttribPointer(3, 2, GL11.GL_UNSIGNED_SHORT, true, VertexFormat20B.STRIDE, VertexFormat20B.OFFSET_UV);
+            GL20.glEnableVertexAttribArray(3);
+            GL20.glVertexAttribPointer(3, 2, GL11.GL_UNSIGNED_SHORT, true, VertexFormat20B.STRIDE, VertexFormat20B.OFFSET_UV);
 
-        GL20.glEnableVertexAttribArray(4);
-        GL20.glVertexAttribPointer(4, 4, GL11.GL_BYTE, true, VertexFormat20B.STRIDE, VertexFormat20B.OFFSET_NORMAL_FLAGS);
-
-        GL30.glBindVertexArray(0);
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
+            GL20.glEnableVertexAttribArray(4);
+            GL20.glVertexAttribPointer(4, 4, GL11.GL_BYTE, true, VertexFormat20B.STRIDE, VertexFormat20B.OFFSET_NORMAL_FLAGS);
+        } finally {
+            GL30.glBindVertexArray(prevVao);
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, prevArrayBuf);
+        }
     }
 
-    private void growVbo(int minExtraVertices) {
+    private boolean growVbo(int minExtraVertices) {
         int oldCapacity = allocator.getCapacityVertices();
-        int newCapacity = Math.max(oldCapacity * 2, oldCapacity + minExtraVertices);
+        long desired = Math.max((long) oldCapacity * 2L, (long) oldCapacity + minExtraVertices);
+        if (desired > MAX_CAPACITY_VERTICES) {
+            if ((long) oldCapacity + minExtraVertices > MAX_CAPACITY_VERTICES) {
+                AureumMod.LOGGER.warn("Region ({},{},{}) reached max vertex capacity ({}); cannot grow.",
+                        regionX, regionY, regionZ, MAX_CAPACITY_VERTICES);
+                return false;
+            }
+            desired = MAX_CAPACITY_VERTICES;
+        }
+        int newCapacity = (int) desired;
+        int newVbo = createStorageBuffer(useDsa, (long) newCapacity * VertexFormat20B.STRIDE);
+        if (newVbo == 0) {
+            AureumMod.LOGGER.error("GL_OUT_OF_MEMORY growing region ({},{},{}) to {} vertices.",
+                    regionX, regionY, regionZ, newCapacity);
+            return false;
+        }
 
-        int newVbo = GL15.glGenBuffers();
-        GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, newVbo);
-        GL44.glBufferStorage(
-                GL31.GL_COPY_WRITE_BUFFER,
-                (long) newCapacity * VertexFormat20B.STRIDE,
-                GL44.GL_DYNAMIC_STORAGE_BIT
-        );
-        GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, vboId);
-        GL31.glCopyBufferSubData(
-                GL31.GL_COPY_READ_BUFFER,
-                GL31.GL_COPY_WRITE_BUFFER,
-                0L,
-                0L,
-                (long) oldCapacity * VertexFormat20B.STRIDE
-        );
-        GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, 0);
-        GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, 0);
+        long copyBytes = (long) oldCapacity * VertexFormat20B.STRIDE;
+        if (useDsa) {
+            GL45.glCopyNamedBufferSubData(vboId, newVbo, 0L, 0L, copyBytes);
+        } else {
+            int prevCopyRead = GL11.glGetInteger(GL42.GL_COPY_READ_BUFFER_BINDING);
+            int prevCopyWrite = GL11.glGetInteger(GL42.GL_COPY_WRITE_BUFFER_BINDING);
+            GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, vboId);
+            GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, newVbo);
+            try {
+                GL31.glCopyBufferSubData(GL31.GL_COPY_READ_BUFFER, GL31.GL_COPY_WRITE_BUFFER, 0L, 0L, copyBytes);
+            } finally {
+                GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, prevCopyRead);
+                GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, prevCopyWrite);
+            }
+        }
 
         int oldVbo = vboId;
         vboId = newVbo;
         configureVao(vboId);
         GL15.glDeleteBuffers(oldVbo);
         allocator.grow(newCapacity);
+        return true;
     }
 
     public static long packRegionKey(int chunkX, int sectionY, int chunkZ) {
@@ -129,22 +187,29 @@ public final class RenderRegion {
             long sectionKey,
             ChunkRenderBackend.SectionMeshData mesh,
             StagingUploadBuffer staging,
-            int frameSlot
+            long deferFrameId
     ) {
-        int passCount = RenderPassType.values().length;
-        RegionVramAllocator.Block[] passBlocks = new RegionVramAllocator.Block[passCount];
-        int[][] bucketOffsets = new int[passCount][];
-        int[][] bucketCounts = new int[passCount][];
+        if (vboId == 0) {
+            return false;
+        }
+        RegionVramAllocator.Block[] passBlocks = new RegionVramAllocator.Block[PASS_COUNT];
+        int[][] bucketOffsets = new int[PASS_COUNT][];
+        int[][] bucketCounts = new int[PASS_COUNT][];
         float[] translucentCentroids = null;
 
-        for (int p = 0; p < passCount; p++) {
+        for (int p = 0; p < PASS_COUNT; p++) {
             ChunkRenderBackend.PassMeshData pm = mesh.passes != null ? mesh.passes[p] : null;
             if (pm == null || pm.isEmpty()) {
                 continue;
             }
             RegionVramAllocator.Block blk = allocator.allocate(pm.totalVertices);
             if (blk == null) {
-                growVbo(pm.totalVertices);
+                if (!growVbo(pm.totalVertices)) {
+                    for (int r = 0; r < p; r++) {
+                        allocator.free(passBlocks[r]);
+                    }
+                    return false;
+                }
                 blk = allocator.allocate(pm.totalVertices);
                 if (blk == null) {
                     for (int r = 0; r < p; r++) {
@@ -165,8 +230,7 @@ public final class RenderRegion {
             staging.uploadToVbo(vboId, dstByteOffset, pm.vertexBuffer.address(), byteSize);
         }
 
-        // Remove previous section only after all new VRAM blocks are allocated and queued.
-        removeSection(sectionKey, frameSlot);
+        removeSection(sectionKey, deferFrameId);
 
         sections.put(sectionKey, new SectionSlot(
                 mesh.chunkX, mesh.sectionY, mesh.chunkZ,
@@ -178,21 +242,50 @@ public final class RenderRegion {
         return true;
     }
 
-    public void removeSection(long sectionKey, int frameSlot) {
+    public boolean removeSection(long sectionKey, long deferFrameId) {
         SectionSlot prev = sections.remove(sectionKey);
         if (prev != null) {
+            evictFromVisibleSlots(prev);
             for (RegionVramAllocator.Block blk : prev.passBlocks) {
-                allocator.deferFree(blk, frameSlot);
+                allocator.deferFree(blk, deferFrameId);
             }
             prev.destroy();
+            return true;
         }
+        return false;
     }
 
-    public void flushDeferredFrees(int frameSlot) {
-        allocator.flushDeferred(frameSlot);
+    private void evictFromVisibleSlots(SectionSlot removed) {
+        int writeIdx = 0;
+        int newPassMask = 0;
+        for (int i = 0; i < visibleCount; i++) {
+            SectionSlot slot = visibleSlots[i];
+            if (slot == removed) {
+                continue;
+            }
+            if (writeIdx != i) {
+                visibleSlots[writeIdx] = slot;
+                visibleMasks[writeIdx] = visibleMasks[i];
+                visibleDistSq[writeIdx] = visibleDistSq[i];
+            }
+            newPassMask |= slot.passMask;
+            writeIdx++;
+        }
+        for (int i = writeIdx; i < visibleCount; i++) {
+            visibleSlots[i] = null;
+        }
+        visibleCount = writeIdx;
+        visiblePassMask = newPassMask;
+    }
+
+    public void flushDeferredFrees(long completedFrameId) {
+        allocator.flushDeferred(completedFrameId);
     }
 
     public void resetVisible() {
+        for (int i = 0; i < visibleCount; i++) {
+            visibleSlots[i] = null;
+        }
         visibleCount = 0;
         visiblePassMask = 0;
     }
@@ -210,10 +303,6 @@ public final class RenderRegion {
         return first;
     }
 
-    /**
-     * Sorts visible slots ascending by squared distance from camera to section center.
-     * Ascending order gives optimal front-to-back Early-Z for opaque passes; reverse iteration gives back-to-front for translucent.
-     */
     public void sortVisibleSlots(double camX, double camY, double camZ) {
         int n = visibleCount;
         if (n <= 1) {
@@ -279,9 +368,14 @@ public final class RenderRegion {
             slot.destroy();
         }
         sections.clear();
-        visibleCount = 0;
-        GL30.glDeleteVertexArrays(vaoId);
-        GL15.glDeleteBuffers(vboId);
+        resetVisible();
+        if (vaoId != 0) {
+            GL30.glDeleteVertexArrays(vaoId);
+        }
+        if (vboId != 0) {
+            GL15.glDeleteBuffers(vboId);
+            vboId = 0;
+        }
     }
 
     public static final class SectionSlot {

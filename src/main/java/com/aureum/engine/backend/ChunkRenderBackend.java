@@ -78,6 +78,18 @@ public interface ChunkRenderBackend {
 
     void prepareFrame(CameraState camera);
 
+    default boolean isFrameOpen() {
+        return true;
+    }
+
+    default long getVramCapacityBytes() {
+        return 0L;
+    }
+
+    default long getVramBudgetBytes() {
+        return Long.MAX_VALUE;
+    }
+
     void renderPass(RenderPassType pass, CameraState camera);
 
     void finishFrame();

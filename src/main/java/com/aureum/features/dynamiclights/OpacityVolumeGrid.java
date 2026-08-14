@@ -92,18 +92,26 @@ public final class OpacityVolumeGrid {
             uploadBuffer.clear();
             uploadBuffer.put(opacity, 0, VOXEL_COUNT);
             uploadBuffer.flip();
-            GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1);
-            GL11.glBindTexture(GL12.GL_TEXTURE_3D, textureId);
-            GL12.glTexSubImage3D(
-                    GL12.GL_TEXTURE_3D, 0, 0, 0, 0,
-                    SIZE_X, SIZE_Y, SIZE_Z,
-                    GL30.GL_RED_INTEGER, GL11.GL_UNSIGNED_BYTE, uploadBuffer
-            );
-            GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
+            try (var ignored = com.aureum.engine.backend.GLStateTracker.pushPixelUnpackState()) {
+                GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1);
+                GL11.glBindTexture(GL12.GL_TEXTURE_3D, textureId);
+                GL12.glTexSubImage3D(
+                        GL12.GL_TEXTURE_3D, 0, 0, 0, 0,
+                        SIZE_X, SIZE_Y, SIZE_Z,
+                        GL30.GL_RED_INTEGER, GL11.GL_UNSIGNED_BYTE, uploadBuffer
+                );
+                GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
+            }
             gpuDirty = false;
             return true;
         }
         return false;
+    }
+
+    public void markChunkLoaded(WorldClient world, int chunkX, int chunkZ) {
+        int minX = chunkX << 4;
+        int minZ = chunkZ << 4;
+        markBlockRangeDirty(world, minX, 0, minZ, minX + 15, 255, minZ + 15);
     }
 
     public void markBlockRangeDirty(WorldClient world, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
@@ -186,6 +194,9 @@ public final class OpacityVolumeGrid {
         final double eps = 1e-6;
         for (int iter = 0; iter < 64; iter++) {
             double minT = Math.min(tMaxX, Math.min(tMaxY, tMaxZ));
+            if (minT >= 1.0) {
+                break;
+            }
             boolean advX = stepX != 0 && tMaxX <= minT + eps;
             boolean advY = stepY != 0 && tMaxY <= minT + eps;
             boolean advZ = stepZ != 0 && tMaxZ <= minT + eps;

@@ -3,6 +3,7 @@ package com.aureum.features.dynamiclights;
 import com.aureum.config.AureumConfig;
 import com.aureum.engine.backend.gl45.GlShaderUtils;
 import net.minecraft.client.multiplayer.WorldClient;
+import net.minecraft.client.renderer.GlStateManager;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
@@ -12,7 +13,6 @@ import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
 import org.lwjgl.opengl.GL42;
 import org.lwjgl.opengl.GL43;
-import org.lwjgl.opengl.GL44;
 
 public final class GpuLightVolume {
     public static final int DYN_LIGHT_TEX_UNIT = 2;
@@ -31,10 +31,12 @@ public final class GpuLightVolume {
     private int propagateProgram = 0;
     private int lightTexA = 0;
     private int lightTexB = 0;
+    private int activeOutputTex = 0;
     private boolean initialized = false;
 
     private long lastFastDispatchNs = 0L;
     private int lastLightCount = -1;
+    private long lastLightHash = 0L;
     private int lastRelOriginX = Integer.MIN_VALUE;
     private int lastRelOriginY = Integer.MIN_VALUE;
     private int lastRelOriginZ = Integer.MIN_VALUE;
@@ -46,6 +48,7 @@ public final class GpuLightVolume {
         opacityGrid.initializeGl();
         lightTexA = createLightTexture3D();
         lightTexB = createLightTexture3D();
+        activeOutputTex = lightTexA;
 
         String seedSrc = GlShaderUtils.loadResource("/assets/aureum/shaders/light_seed.comp");
         seedProgram = GlShaderUtils.linkComputeProgram(seedSrc);
@@ -71,11 +74,13 @@ public final class GpuLightVolume {
     ) {
         if (!initialized || world == null || manager == null || mode == AureumConfig.DynamicLightMode.OFF) {
             lastLightCount = 0;
+            lastLightHash = 0L;
             return;
         }
         int activeCount = manager.getActiveCount();
         if (activeCount <= 0) {
             lastLightCount = 0;
+            lastLightHash = 0L;
             return;
         }
 
@@ -83,78 +88,101 @@ public final class GpuLightVolume {
         int relOx = opacityGrid.getOriginX() - camBlockX;
         int relOy = opacityGrid.getOriginY() - camBlockY;
         int relOz = opacityGrid.getOriginZ() - camBlockZ;
+        long lightHash = computeLightFingerprint(manager, activeCount);
 
-        long now = System.nanoTime();
-        boolean shouldDispatch = mode == AureumConfig.DynamicLightMode.REALTIME
-                || opacityUpdated
+        boolean stateChanged = opacityUpdated
                 || activeCount != lastLightCount
-                || relOx != lastRelOriginX || relOy != lastRelOriginY || relOz != lastRelOriginZ
-                || (now - lastFastDispatchNs) >= FAST_MODE_INTERVAL_NS;
+                || lightHash != lastLightHash
+                || relOx != lastRelOriginX || relOy != lastRelOriginY || relOz != lastRelOriginZ;
 
-        if (!shouldDispatch) {
+        if (!stateChanged) {
             return;
         }
 
-        GL42.glMemoryBarrier(GL44.GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT | GL42.GL_UNIFORM_BARRIER_BIT);
-        GL30.glBindBufferRange(
-                GL31.GL_UNIFORM_BUFFER,
-                UniformLightBuffer.UBO_BINDING,
-                lightUbo.getBufferId(),
-                lightUbo.getCurrentSlotByteOffset(),
-                UniformLightBuffer.UBO_BYTES
-        );
-
-        GL42.glBindImageTexture(0, opacityGrid.getTextureId(), 0, true, 0, GL15.GL_READ_ONLY, GL30.GL_R8UI);
-        GL42.glBindImageTexture(1, lightTexA, 0, true, 0, GL15.GL_WRITE_ONLY, GL30.GL_R16F);
-        GL20.glUseProgram(seedProgram);
-        GL20.glUniform3i(uSeedGridRelOrigin, relOx, relOy, relOz);
-        GL43.glDispatchCompute(GROUPS_X, GROUPS_Y, GROUPS_Z);
-        GL42.glMemoryBarrier(GL42.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-
-        GL20.glUseProgram(propagateProgram);
-        int readTex = lightTexA;
-        int writeTex = lightTexB;
-        for (int pass = 0; pass < PROPAGATION_PASSES; pass++) {
-            GL42.glBindImageTexture(1, readTex, 0, true, 0, GL15.GL_READ_ONLY, GL30.GL_R16F);
-            GL42.glBindImageTexture(2, writeTex, 0, true, 0, GL15.GL_WRITE_ONLY, GL30.GL_R16F);
-            GL43.glDispatchCompute(GROUPS_X, GROUPS_Y, GROUPS_Z);
-            GL42.glMemoryBarrier(GL42.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-            int tmp = readTex;
-            readTex = writeTex;
-            writeTex = tmp;
+        long now = System.nanoTime();
+        if (mode == AureumConfig.DynamicLightMode.FAST
+                && !opacityUpdated
+                && activeCount == lastLightCount
+                && relOx == lastRelOriginX && relOy == lastRelOriginY && relOz == lastRelOriginZ
+                && (now - lastFastDispatchNs) < FAST_MODE_INTERVAL_NS) {
+            return;
         }
 
-        GL42.glMemoryBarrier(GL42.GL_TEXTURE_FETCH_BARRIER_BIT | GL42.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-        GL42.glBindImageTexture(0, 0, 0, true, 0, GL15.GL_READ_ONLY, GL30.GL_R8UI);
-        GL42.glBindImageTexture(1, 0, 0, true, 0, GL15.GL_READ_ONLY, GL30.GL_R16F);
-        GL42.glBindImageTexture(2, 0, 0, true, 0, GL15.GL_WRITE_ONLY, GL30.GL_R16F);
-        GL20.glUseProgram(0);
-        GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, UniformLightBuffer.UBO_BINDING, 0);
+        int readTex = lightTexA;
+        int writeTex = lightTexB;
+        try (var ignored = com.aureum.engine.backend.GLStateTracker.pushComputeState()) {
+            try {
+                GL30.glBindBufferRange(
+                        GL31.GL_UNIFORM_BUFFER,
+                        UniformLightBuffer.UBO_BINDING,
+                        lightUbo.getBufferId(),
+                        lightUbo.getCurrentSlotByteOffset(),
+                        UniformLightBuffer.UBO_BYTES
+                );
+
+                GL42.glBindImageTexture(0, opacityGrid.getTextureId(), 0, true, 0, GL15.GL_READ_ONLY, GL30.GL_R8UI);
+                GL42.glBindImageTexture(1, lightTexA, 0, true, 0, GL15.GL_WRITE_ONLY, GL30.GL_R16F);
+                GL20.glUseProgram(seedProgram);
+                GL20.glUniform3i(uSeedGridRelOrigin, relOx, relOy, relOz);
+                GL43.glDispatchCompute(GROUPS_X, GROUPS_Y, GROUPS_Z);
+                GL42.glMemoryBarrier(GL42.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+
+                GL20.glUseProgram(propagateProgram);
+                for (int pass = 0; pass < PROPAGATION_PASSES; pass++) {
+                    GL42.glBindImageTexture(1, readTex, 0, true, 0, GL15.GL_READ_ONLY, GL30.GL_R16F);
+                    GL42.glBindImageTexture(2, writeTex, 0, true, 0, GL15.GL_WRITE_ONLY, GL30.GL_R16F);
+                    GL43.glDispatchCompute(GROUPS_X, GROUPS_Y, GROUPS_Z);
+                    GL42.glMemoryBarrier(GL42.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+                    int tmp = readTex;
+                    readTex = writeTex;
+                    writeTex = tmp;
+                }
+                activeOutputTex = readTex;
+                GL42.glMemoryBarrier(GL42.GL_TEXTURE_FETCH_BARRIER_BIT);
+            } finally {
+                GL42.glBindImageTexture(0, 0, 0, true, 0, GL15.GL_READ_ONLY, GL30.GL_R8UI);
+                GL42.glBindImageTexture(1, 0, 0, true, 0, GL15.GL_READ_ONLY, GL30.GL_R16F);
+                GL42.glBindImageTexture(2, 0, 0, true, 0, GL15.GL_WRITE_ONLY, GL30.GL_R16F);
+            }
+        }
 
         lastFastDispatchNs = now;
         lastLightCount = activeCount;
+        lastLightHash = lightHash;
         lastRelOriginX = relOx;
         lastRelOriginY = relOy;
         lastRelOriginZ = relOz;
+    }
+
+    private static long computeLightFingerprint(DynamicLightManager manager, int count) {
+        long h = 0x9E3779B97F4A7C15L ^ count;
+        for (int i = 0; i < count; i++) {
+            int qx = (int) Math.floor(manager.getPosX(i) * 16.0);
+            int qy = (int) Math.floor(manager.getPosY(i) * 16.0);
+            int qz = (int) Math.floor(manager.getPosZ(i) * 16.0);
+            int lv = Math.round(manager.getLightLevel(i) * 16.0f);
+            h = (h * 31L) ^ ((long) qx * 0x9E3779B1L) ^ ((long) qy * 0x85EBCA77L) ^ ((long) qz * 0xC2B2AE3DL) ^ lv;
+        }
+        return h;
     }
 
     public void bindTexturesForSampling() {
         if (!initialized) {
             return;
         }
-        GL13.glActiveTexture(GL13.GL_TEXTURE0 + DYN_LIGHT_TEX_UNIT);
-        GL11.glBindTexture(GL12.GL_TEXTURE_3D, lightTexA);
-        GL13.glActiveTexture(GL13.GL_TEXTURE0 + OPACITY_TEX_UNIT);
+        GlStateManager.setActiveTexture(GL13.GL_TEXTURE0 + DYN_LIGHT_TEX_UNIT);
+        GL11.glBindTexture(GL12.GL_TEXTURE_3D, activeOutputTex != 0 ? activeOutputTex : lightTexA);
+        GlStateManager.setActiveTexture(GL13.GL_TEXTURE0 + OPACITY_TEX_UNIT);
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, opacityGrid.getTextureId());
-        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        GlStateManager.setActiveTexture(GL13.GL_TEXTURE0);
     }
 
     public void unbindTexturesForSampling() {
-        GL13.glActiveTexture(GL13.GL_TEXTURE0 + DYN_LIGHT_TEX_UNIT);
+        GlStateManager.setActiveTexture(GL13.GL_TEXTURE0 + DYN_LIGHT_TEX_UNIT);
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
-        GL13.glActiveTexture(GL13.GL_TEXTURE0 + OPACITY_TEX_UNIT);
+        GlStateManager.setActiveTexture(GL13.GL_TEXTURE0 + OPACITY_TEX_UNIT);
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
-        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        GlStateManager.setActiveTexture(GL13.GL_TEXTURE0);
     }
 
     public OpacityVolumeGrid getOpacityGrid() {
@@ -162,12 +190,13 @@ public final class GpuLightVolume {
     }
 
     public int getLightTextureId() {
-        return lightTexA;
+        return activeOutputTex != 0 ? activeOutputTex : lightTexA;
     }
 
     public void invalidate() {
         opacityGrid.invalidate();
         lastLightCount = -1;
+        lastLightHash = 0L;
         lastFastDispatchNs = 0L;
     }
 
@@ -181,6 +210,7 @@ public final class GpuLightVolume {
             GL11.glDeleteTextures(lightTexB);
             lightTexB = 0;
         }
+        activeOutputTex = 0;
         if (seedProgram != 0) {
             GL20.glDeleteProgram(seedProgram);
             seedProgram = 0;
@@ -191,6 +221,7 @@ public final class GpuLightVolume {
         }
         initialized = false;
         lastLightCount = -1;
+        lastLightHash = 0L;
     }
 
     private static int createLightTexture3D() {

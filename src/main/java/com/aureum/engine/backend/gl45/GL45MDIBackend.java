@@ -24,9 +24,6 @@ import org.lwjgl.opengl.GL43;
 
 import java.util.List;
 
-/**
- * Modern OpenGL 4.3+ Multi-Draw Indirect chunk backend (with optional GL 4.5 DSA uploads).
- */
 public final class GL45MDIBackend implements ChunkRenderBackend {
     private static final int INITIAL_COMMANDS_PER_FRAME = 65536;
     private static final boolean DEBUG_GL = Boolean.getBoolean("aureum.debug");
@@ -43,6 +40,7 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     private final FrameSyncManager syncManager = new FrameSyncManager();
     private final RegionStorageManager regionStorage = new RegionStorageManager();
     private final MdiCommandBuilder commandBuilder = new MdiCommandBuilder();
+    private final MdiCommandBuilder.PassDrawContext drawContext = new MdiCommandBuilder.PassDrawContext();
 
     private DynamicLightManager activeLightManager;
     private final float[] mvpMatrix = new float[16];
@@ -50,6 +48,7 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     private float fogR = 0.7f, fogG = 0.8f, fogB = 1.0f, fogStart = 0.0f, fogEnd = 0.0f, fogDensity = 0.0f;
     private int staleSectionsDiscarded = 0;
     private boolean initialized = false;
+    private int vramBudgetMb = 1536;
 
     public GL45MDIBackend() {
         this(false);
@@ -71,6 +70,7 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
 
     @Override
     public void setVramBudgetMb(int vramBudgetMb) {
+        this.vramBudgetMb = vramBudgetMb;
         regionStorage.setVramBudgetMb(vramBudgetMb);
     }
 
@@ -84,19 +84,25 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
         if (initialized) {
             return;
         }
-        sharedIbo.initialize(65536);
-        ringBuffer.initialize();
-        translucentRingBuffer.initialize();
-        stagingBuffer.initialize(useDsa);
-        lightUbo.initialize();
-        lightVolume.initialize();
-        shader.initialize();
-        GL30.glBindVertexArray(0);
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
-        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0);
-        GL15.glBindBuffer(GL40.GL_DRAW_INDIRECT_BUFFER, 0);
-        GL15.glBindBuffer(GL43.GL_SHADER_STORAGE_BUFFER, 0);
-        initialized = true;
+        try {
+            int stagingSlotBytes = vramBudgetMb <= 512 ? 4 * 1024 * 1024 : StagingUploadBuffer.DEFAULT_SLOT_BYTES;
+            sharedIbo.initialize(65536);
+            ringBuffer.initialize();
+            translucentRingBuffer.initialize();
+            stagingBuffer.initialize(useDsa, stagingSlotBytes);
+            lightUbo.initialize();
+            lightVolume.initialize();
+            shader.initialize();
+            GL30.glBindVertexArray(0);
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
+            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0);
+            GL15.glBindBuffer(GL40.GL_DRAW_INDIRECT_BUFFER, 0);
+            GL15.glBindBuffer(GL43.GL_SHADER_STORAGE_BUFFER, 0);
+            initialized = true;
+        } catch (Throwable t) {
+            destroyInternal();
+            throw t;
+        }
     }
 
     @Override
@@ -112,8 +118,11 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     @Override
     public void reloadShaders() {
         if (initialized) {
-            shader.destroy();
-            shader.initialize();
+            try {
+                shader.initialize();
+            } catch (RuntimeException e) {
+                AureumMod.LOGGER.error("Failed reloading chunk shaders; keeping previous compiled programs.", e);
+            }
         }
     }
 
@@ -219,7 +228,9 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
         if (!initialized) {
             return;
         }
-        regionStorage.uploadSection(chunkX, sectionY, chunkZ, mesh, sharedIbo, stagingBuffer, syncManager.getCurrentFrameSlot());
+        regionStorage.uploadSection(
+                chunkX, sectionY, chunkZ, mesh, sharedIbo, stagingBuffer, syncManager.getDeferFrameId(), useDsa
+        );
     }
 
     @Override
@@ -227,7 +238,7 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
         if (!initialized) {
             return;
         }
-        regionStorage.removeSection(chunkX, sectionY, chunkZ, syncManager.getCurrentFrameSlot());
+        regionStorage.removeSection(chunkX, sectionY, chunkZ, syncManager.getDeferFrameId());
     }
 
     @Override
@@ -246,15 +257,19 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
         if (syncManager.isFrameOpen()) {
             finishFrame();
         }
-        syncManager.waitForCurrentSlot();
-        if (commandBuilder.consumeCommandOverflow()) {
-            syncManager.waitForAllSlots();
-            ringBuffer.grow(ringBuffer.getMaxCommandsPerFrame() * 2);
+        if (!syncManager.waitForCurrentSlot()) {
+            return;
+        }
+        if (commandBuilder.consumeCommandOverflow() && ringBuffer.canGrow()) {
+            if (syncManager.waitForAllSlots()) {
+                ringBuffer.grow(ringBuffer.getMaxCommandsPerFrame() * 2);
+            }
         }
         int neededTranslucent = commandBuilder.consumeTranslucentOverflowNeededIndices();
-        if (neededTranslucent > 0) {
-            syncManager.waitForAllSlots();
-            translucentRingBuffer.grow(Math.max(translucentRingBuffer.getMaxIndicesPerFrame() * 2, neededTranslucent));
+        if (neededTranslucent > 0 && translucentRingBuffer.canGrow()) {
+            if (syncManager.waitForAllSlots()) {
+                translucentRingBuffer.grow(Math.max(translucentRingBuffer.getMaxIndicesPerFrame() * 2, neededTranslucent));
+            }
         }
 
         syncManager.beginFrame();
@@ -264,12 +279,28 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
         translucentRingBuffer.beginFrame(slot);
         stagingBuffer.beginFrame(slot);
         lightUbo.beginFrame(slot);
-        regionStorage.flushDeferredFrees(slot);
+        regionStorage.flushDeferredFrees(syncManager.getCompletedFrameId());
+    }
+
+    @Override
+    public boolean isFrameOpen() {
+        return initialized && syncManager.isFrameOpen();
+    }
+
+    @Override
+    public long getVramCapacityBytes() {
+        return regionStorage.computeCapacityVramBytes();
+    }
+
+    @Override
+    public long getVramBudgetBytes() {
+        return regionStorage.getVramBudgetBytes();
     }
 
     @Override
     public boolean hasVisiblePass(RenderPassType pass) {
         return initialized
+                && syncManager.isFrameOpen()
                 && !regionStorage.getVisibleRegions().isEmpty()
                 && (regionStorage.getFrameVisiblePassMask() & (1 << pass.ordinal())) != 0;
     }
@@ -277,7 +308,8 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     @Override
     public void renderPass(RenderPassType pass, CameraState camera) {
         List<RenderRegion> visibleRegions = regionStorage.getVisibleRegions();
-        if (!initialized || visibleRegions.isEmpty() || (regionStorage.getFrameVisiblePassMask() & (1 << pass.ordinal())) == 0) {
+        if (!initialized || !syncManager.isFrameOpen() || visibleRegions.isEmpty()
+                || (regionStorage.getFrameVisiblePassMask() & (1 << pass.ordinal())) == 0) {
             return;
         }
 
@@ -287,7 +319,8 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
         }
 
         float alphaCutoff = switch (pass) {
-            case CUTOUT_MIPPED, CUTOUT -> 0.1f;
+            case CUTOUT_MIPPED -> 0.5f;
+            case CUTOUT -> 0.1f;
             default -> 0.0f;
         };
 
@@ -309,51 +342,49 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
         int gridRelOy = opGrid.getOriginY() - camBlockY;
         int gridRelOz = opGrid.getOriginZ() - camBlockZ;
         int smoothLight = Minecraft.getMinecraft().gameSettings.ambientOcclusion != 0 ? 1 : 0;
-        try {
-            GL15.glBindBuffer(GL40.GL_DRAW_INDIRECT_BUFFER, ringBuffer.getCmdBufferId());
-            GL30.glBindBufferBase(GL43.GL_SHADER_STORAGE_BUFFER, 0, ringBuffer.getMetaBufferId());
-            if (hasLights && lightUbo.getBufferId() != 0) {
-                GL30.glBindBufferRange(
-                        GL31.GL_UNIFORM_BUFFER,
-                        UniformLightBuffer.UBO_BINDING,
-                        lightUbo.getBufferId(),
-                        lightUbo.getCurrentSlotByteOffset(),
-                        UniformLightBuffer.UBO_BYTES
-                );
-                lightVolume.bindTexturesForSampling();
-            }
 
-            if (pass == RenderPassType.TRANSLUCENT) {
-                commandBuilder.renderReversePass(
-                        pass, camera, visibleRegions, ringBuffer, translucentRingBuffer, sharedIbo,
-                        shader, activeLightManager, frameNumber, mvpMatrix,
-                        camBlockX, camBlockY, camBlockZ, camFracX, camFracY, camFracZ,
-                        gridRelOx, gridRelOy, gridRelOz, smoothLight,
-                        alphaCutoff, fogMode, fogR, fogG, fogB, fogStart, fogEnd, fogDensity, hasLights
-                );
-            } else {
-                commandBuilder.renderForwardPass(
-                        pass, visibleRegions, ringBuffer, sharedIbo,
-                        shader, activeLightManager, frameNumber, mvpMatrix,
-                        camBlockX, camBlockY, camBlockZ, camFracX, camFracY, camFracZ,
-                        gridRelOx, gridRelOy, gridRelOz, smoothLight,
-                        alphaCutoff, fogMode, fogR, fogG, fogB, fogStart, fogEnd, fogDensity, hasLights
-                );
-            }
+        drawContext.set(
+                pass, camera, visibleRegions, ringBuffer, translucentRingBuffer, sharedIbo,
+                shader, activeLightManager, frameNumber, mvpMatrix,
+                camBlockX, camBlockY, camBlockZ, camFracX, camFracY, camFracZ,
+                gridRelOx, gridRelOy, gridRelOz, smoothLight,
+                alphaCutoff, fogMode, fogR, fogG, fogB, fogStart, fogEnd, fogDensity, hasLights
+        );
 
-            if (hasLights && lightUbo.getBufferId() != 0) {
-                lightVolume.unbindTexturesForSampling();
-                GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, UniformLightBuffer.UBO_BINDING, 0);
-            }
+        try (GLStateTracker.Scope ignored = GLStateTracker.pushMdiState()) {
+            boolean boundLightTextures = false;
+            try {
+                GL15.glBindBuffer(GL40.GL_DRAW_INDIRECT_BUFFER, ringBuffer.getCmdBufferId());
+                GL30.glBindBufferBase(GL43.GL_SHADER_STORAGE_BUFFER, 0, ringBuffer.getMetaBufferId());
+                if (hasLights && lightUbo.getBufferId() != 0) {
+                    GL30.glBindBufferRange(
+                            GL31.GL_UNIFORM_BUFFER,
+                            UniformLightBuffer.UBO_BINDING,
+                            lightUbo.getBufferId(),
+                            lightUbo.getCurrentSlotByteOffset(),
+                            UniformLightBuffer.UBO_BYTES
+                    );
+                    lightVolume.bindTexturesForSampling();
+                    boundLightTextures = true;
+                }
 
-            if (DEBUG_GL) {
-                int err = GL11.glGetError();
-                if (err != GL11.GL_NO_ERROR) {
-                    AureumMod.LOGGER.error("Aureum GL error 0x{} after pass {}", Integer.toHexString(err), pass);
+                if (pass == RenderPassType.TRANSLUCENT) {
+                    commandBuilder.renderReversePass(drawContext);
+                } else {
+                    commandBuilder.renderForwardPass(drawContext);
+                }
+
+                if (DEBUG_GL) {
+                    int err = GL11.glGetError();
+                    if (err != GL11.GL_NO_ERROR) {
+                        AureumMod.LOGGER.error("Aureum GL error 0x{} after pass {}", Integer.toHexString(err), pass);
+                    }
+                }
+            } finally {
+                if (boundLightTextures) {
+                    lightVolume.unbindTexturesForSampling();
                 }
             }
-        } finally {
-            GLStateTracker.resetAfterMdiPass();
         }
 
         for (int i = 0, n = extensions.size(); i < n; i++) {
@@ -384,9 +415,10 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
 
     @Override
     public void destroy() {
-        if (!initialized) {
-            return;
-        }
+        destroyInternal();
+    }
+
+    private void destroyInternal() {
         syncManager.destroy();
         regionStorage.destroy();
         stagingBuffer.destroy();

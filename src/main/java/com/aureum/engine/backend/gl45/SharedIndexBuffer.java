@@ -1,11 +1,16 @@
 package com.aureum.engine.backend.gl45;
 
+import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
+import org.lwjgl.opengl.GL31;
+import org.lwjgl.opengl.GL42;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.IntBuffer;
 
 public final class SharedIndexBuffer {
+    public static final int MAX_QUADS = Integer.MAX_VALUE / 6;
+
     private int iboId;
     private int capacityQuads;
 
@@ -18,9 +23,13 @@ public final class SharedIndexBuffer {
         if (requiredQuads <= capacityQuads) {
             return;
         }
-        int newQuads = Math.max(requiredQuads, capacityQuads * 2);
+        if (requiredQuads > MAX_QUADS) {
+            throw new IllegalArgumentException("SharedIndexBuffer quad count overflow: " + requiredQuads);
+        }
+        int newQuads = (int) Math.min(MAX_QUADS, Math.max((long) requiredQuads, (long) capacityQuads * 2L));
         int indexCount = newQuads * 6;
         IntBuffer buf = MemoryUtil.memAllocInt(indexCount);
+        int prevCopyWrite = GL11.glGetInteger(GL42.GL_COPY_WRITE_BUFFER_BINDING);
         try {
             for (int q = 0; q < newQuads; q++) {
                 int v0 = q * 4;
@@ -28,10 +37,11 @@ public final class SharedIndexBuffer {
                 buf.put(v0 + 2).put(v0 + 3).put(v0);
             }
             buf.flip();
-            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, iboId);
-            GL15.glBufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, buf, GL15.GL_STATIC_DRAW);
+            GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, iboId);
+            GL15.glBufferData(GL31.GL_COPY_WRITE_BUFFER, buf, GL15.GL_STATIC_DRAW);
             capacityQuads = newQuads;
         } finally {
+            GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, prevCopyWrite);
             MemoryUtil.memFree(buf);
         }
     }

@@ -23,27 +23,10 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.ToIntFunction;
 
-/**
- * Extensible registry for entity and item dynamic light levels (OCP).
- * Resolves entity class hierarchies via ClassValue so modded subclasses inherit light providers automatically.
- */
 public final class DynamicLightRegistry {
     private static final ToIntFunction<Entity> NO_LIGHT = e -> 0;
     private static final Map<Class<? extends Entity>, ToIntFunction<Entity>> ENTITY_PROVIDERS = new ConcurrentHashMap<>();
-    private static final ClassValue<ToIntFunction<Entity>> RESOLVED_ENTITY_PROVIDERS = new ClassValue<>() {
-        @Override
-        protected ToIntFunction<Entity> computeValue(Class<?> type) {
-            Class<?> cur = type;
-            while (cur != null && Entity.class.isAssignableFrom(cur)) {
-                ToIntFunction<Entity> direct = ENTITY_PROVIDERS.get(cur);
-                if (direct != null) {
-                    return direct;
-                }
-                cur = cur.getSuperclass();
-            }
-            return NO_LIGHT;
-        }
-    };
+    private static volatile ClassValue<ToIntFunction<Entity>> resolvedEntityProviders = createEntityClassValue();
 
     private static final IdentityHashMap<Item, Integer> STATIC_ITEM_LIGHTS = new IdentityHashMap<>(16);
     private static final IdentityHashMap<Item, Int2IntOpenHashMap> ITEM_LIGHT_CACHE = new IdentityHashMap<>(64);
@@ -55,6 +38,23 @@ public final class DynamicLightRegistry {
         registerEntityProvider(EntityTNTPrimed.class, e -> 10);
         registerEntityProvider(EntityCreeper.class, e -> ((EntityCreeper) e).getCreeperState() > 0 ? 8 : 0);
         registerEntityProvider(EntityXPOrb.class, e -> 4);
+    }
+
+    private static ClassValue<ToIntFunction<Entity>> createEntityClassValue() {
+        return new ClassValue<>() {
+            @Override
+            protected ToIntFunction<Entity> computeValue(Class<?> type) {
+                Class<?> cur = type;
+                while (cur != null && Entity.class.isAssignableFrom(cur)) {
+                    ToIntFunction<Entity> direct = ENTITY_PROVIDERS.get(cur);
+                    if (direct != null) {
+                        return direct;
+                    }
+                    cur = cur.getSuperclass();
+                }
+                return NO_LIGHT;
+            }
+        };
     }
 
     private static void ensureItemDefaults() {
@@ -79,7 +79,7 @@ public final class DynamicLightRegistry {
     public static <T extends Entity> void registerEntityProvider(Class<T> entityClass, ToIntFunction<T> provider) {
         if (entityClass != null && provider != null) {
             ENTITY_PROVIDERS.put(entityClass, e -> provider.applyAsInt(entityClass.cast(e)));
-            RESOLVED_ENTITY_PROVIDERS.remove(entityClass);
+            resolvedEntityProviders = createEntityClassValue();
         }
     }
 
@@ -87,6 +87,9 @@ public final class DynamicLightRegistry {
         if (item != null) {
             synchronized (STATIC_ITEM_LIGHTS) {
                 STATIC_ITEM_LIGHTS.put(item, Math.max(0, Math.min(15, lightLevel)));
+            }
+            synchronized (ITEM_LIGHT_CACHE) {
+                ITEM_LIGHT_CACHE.remove(item);
             }
         }
     }
@@ -101,7 +104,7 @@ public final class DynamicLightRegistry {
             level = Math.max(level, getItemLightLevel(itemEntity.getItem()));
         }
 
-        ToIntFunction<Entity> provider = RESOLVED_ENTITY_PROVIDERS.get(entity.getClass());
+        ToIntFunction<Entity> provider = resolvedEntityProviders.get(entity.getClass());
         if (provider != NO_LIGHT) {
             level = Math.max(level, provider.applyAsInt(entity));
         }
@@ -109,17 +112,16 @@ public final class DynamicLightRegistry {
     }
 
     public static boolean hasEntityLightProvider(Class<?> entityClass) {
-        return entityClass != null && RESOLVED_ENTITY_PROVIDERS.get(entityClass) != NO_LIGHT;
+        return entityClass != null && resolvedEntityProviders.get(entityClass) != NO_LIGHT;
     }
 
-    @SuppressWarnings("deprecation")
     public static int getItemLightLevel(ItemStack stack) {
         if (stack == null || stack.isEmpty()) {
             return 0;
         }
         ensureItemDefaults();
         Item item = stack.getItem();
-        if (!stack.hasTagCompound()) {
+        if (!stack.hasCapability(CapabilityFluidHandler.FLUID_HANDLER_ITEM_CAPABILITY, null)) {
             int meta = stack.getMetadata();
             synchronized (ITEM_LIGHT_CACHE) {
                 Int2IntOpenHashMap byMeta = ITEM_LIGHT_CACHE.get(item);
@@ -134,6 +136,11 @@ public final class DynamicLightRegistry {
             }
             return computed;
         }
+        return computeItemLightLevel(stack, item);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int computeItemLightLevel(ItemStack stack, Item item) {
         if (stack.hasCapability(CapabilityFluidHandler.FLUID_HANDLER_ITEM_CAPABILITY, null)) {
             int fluidLum = getFluidLuminosity(stack);
             if (fluidLum > 0) {
@@ -147,28 +154,18 @@ public final class DynamicLightRegistry {
         if (staticLum != null) {
             return staticLum;
         }
-        if (item instanceof ItemBlock itemBlock && itemBlock.getBlock() != null) {
-            return itemBlock.getBlock().getStateFromMeta(stack.getMetadata()).getLightValue();
-        }
-        return 0;
-    }
-
-    @SuppressWarnings("deprecation")
-    private static int computeItemLightLevel(ItemStack stack, Item item) {
         if (item instanceof ItemBlock itemBlock) {
             Block block = itemBlock.getBlock();
             if (block != null) {
-                return block.getStateFromMeta(stack.getMetadata()).getLightValue();
+                try {
+                    int blockMeta = itemBlock.getMetadata(stack.getMetadata());
+                    return Math.max(0, Math.min(15, block.getStateFromMeta(blockMeta).getLightValue()));
+                } catch (RuntimeException ignored) {
+                    return Math.max(0, Math.min(15, block.getDefaultState().getLightValue()));
+                }
             }
         }
-        int fluidLum = getFluidLuminosity(stack);
-        if (fluidLum > 0) {
-            return fluidLum;
-        }
-        synchronized (STATIC_ITEM_LIGHTS) {
-            Integer staticLum = STATIC_ITEM_LIGHTS.get(item);
-            return staticLum != null ? staticLum : 0;
-        }
+        return 0;
     }
 
     private static int getFluidLuminosity(ItemStack stack) {

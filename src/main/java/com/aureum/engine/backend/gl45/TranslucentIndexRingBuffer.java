@@ -1,24 +1,17 @@
 package com.aureum.engine.backend.gl45;
 
+import com.aureum.AureumMod;
 import org.lwjgl.opengl.GL15;
-import org.lwjgl.opengl.GL30;
-import org.lwjgl.opengl.GL44;
 
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 
-/**
- * Triple-buffered persistent coherent ring EBO for back-to-front sorted translucent indices.
- * Eliminates per-section EBO allocations, glBufferData uploads, and per-section memory barriers.
- */
 public final class TranslucentIndexRingBuffer {
     public static final int FRAMES_IN_FLIGHT = PersistentRingBuffer.FRAMES_IN_FLIGHT;
     private static final int INITIAL_INDICES_PER_FRAME = 262_144;
+    public static final int MAX_INDICES_PER_FRAME = Math.min(16_777_216, Integer.MAX_VALUE / (Integer.BYTES * FRAMES_IN_FLIGHT));
 
+    private PersistentGlBuffer buffer = new PersistentGlBuffer();
     private int maxIndicesPerFrame;
-    private int iboId;
-    private ByteBuffer mappedBytes;
     private IntBuffer mappedInts;
     private int activeFrameSlot = 0;
     private int frameCursor = 0;
@@ -28,7 +21,7 @@ public final class TranslucentIndexRingBuffer {
     }
 
     public TranslucentIndexRingBuffer(int maxIndicesPerFrame) {
-        this.maxIndicesPerFrame = Math.max(6144, maxIndicesPerFrame);
+        this.maxIndicesPerFrame = Math.min(MAX_INDICES_PER_FRAME, Math.max(6144, maxIndicesPerFrame));
     }
 
     public void initialize() {
@@ -36,15 +29,19 @@ public final class TranslucentIndexRingBuffer {
     }
 
     private void allocateBuffer(int capacityPerFrame) {
-        int flags = GL30.GL_MAP_WRITE_BIT | GL44.GL_MAP_PERSISTENT_BIT | GL44.GL_MAP_COHERENT_BIT;
         long totalBytes = (long) capacityPerFrame * Integer.BYTES * FRAMES_IN_FLIGHT;
-        iboId = GL15.glGenBuffers();
-        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, iboId);
-        GL44.glBufferStorage(GL15.GL_ELEMENT_ARRAY_BUFFER, totalBytes, flags);
-        mappedBytes = GL30.glMapBufferRange(GL15.GL_ELEMENT_ARRAY_BUFFER, 0L, totalBytes, flags);
-        mappedInts = mappedBytes.order(ByteOrder.nativeOrder()).asIntBuffer();
-        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0);
+        PersistentGlBuffer nextBuf = new PersistentGlBuffer();
+        try {
+            nextBuf.allocate(GL15.GL_ELEMENT_ARRAY_BUFFER, totalBytes);
+        } catch (RuntimeException e) {
+            nextBuf.destroy();
+            throw e;
+        }
+        PersistentGlBuffer oldBuf = this.buffer;
+        this.buffer = nextBuf;
+        this.mappedInts = nextBuf.getMappedBuffer().asIntBuffer();
         this.maxIndicesPerFrame = capacityPerFrame;
+        oldBuf.destroy();
     }
 
     public void beginFrame(int frameSlot) {
@@ -52,34 +49,42 @@ public final class TranslucentIndexRingBuffer {
         this.frameCursor = 0;
     }
 
-    public void grow(int minIndicesPerFrame) {
-        if (minIndicesPerFrame <= maxIndicesPerFrame) {
-            return;
-        }
-        destroyBuffer();
-        int next = Math.max(minIndicesPerFrame, maxIndicesPerFrame * 2);
-        allocateBuffer(next);
+    public boolean canGrow() {
+        return maxIndicesPerFrame < MAX_INDICES_PER_FRAME;
     }
 
-    /**
-     * Copies {@code count} indices into the current frame's ring slice and returns the global
-     * {@code firstIndex} offset (in elements), or {@code -1} if the frame slice is full.
-     */
+    public void grow(int minIndicesPerFrame) {
+        if (minIndicesPerFrame <= maxIndicesPerFrame || !canGrow()) {
+            return;
+        }
+        int next = (int) Math.min(MAX_INDICES_PER_FRAME, Math.max((long) minIndicesPerFrame, (long) maxIndicesPerFrame * 2L));
+        try {
+            allocateBuffer(next);
+        } catch (RuntimeException e) {
+            AureumMod.LOGGER.error("Failed growing TranslucentIndexRingBuffer to {} indices; keeping current capacity ({}).",
+                    next, maxIndicesPerFrame, e);
+        }
+    }
+
     public int writeSlice(int[] indices, int count) {
-        if (count <= 0 || indices == null || count > indices.length) {
+        if (count <= 0 || indices == null || count > indices.length || mappedInts == null || !buffer.isAllocated()) {
             return -1;
         }
-        if (frameCursor + count > maxIndicesPerFrame) {
+        if ((long) frameCursor + count > maxIndicesPerFrame) {
             return -1;
         }
-        int globalStart = activeFrameSlot * maxIndicesPerFrame + frameCursor;
+        long globalStartLong = (long) activeFrameSlot * maxIndicesPerFrame + frameCursor;
+        if (globalStartLong + count > mappedInts.capacity()) {
+            return -1;
+        }
+        int globalStart = (int) globalStartLong;
         mappedInts.put(globalStart, indices, 0, count);
         frameCursor += count;
         return globalStart;
     }
 
     public int getIboId() {
-        return iboId;
+        return buffer.getBufferId();
     }
 
     public int getMaxIndicesPerFrame() {
@@ -90,19 +95,8 @@ public final class TranslucentIndexRingBuffer {
         return frameCursor;
     }
 
-    private void destroyBuffer() {
-        if (iboId != 0) {
-            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, iboId);
-            GL15.glUnmapBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER);
-            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0);
-            GL15.glDeleteBuffers(iboId);
-            iboId = 0;
-        }
-        mappedBytes = null;
-        mappedInts = null;
-    }
-
     public void destroy() {
-        destroyBuffer();
+        buffer.destroy();
+        mappedInts = null;
     }
 }
