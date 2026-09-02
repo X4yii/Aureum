@@ -21,6 +21,7 @@ uniform int uHasDynLights;
 uniform sampler3D uDynLightGrid;
 uniform usampler3D uOpacityGrid;
 uniform ivec3 uLightGridRelOrigin;
+uniform vec3 uParticleToCamBlock;
 uniform int uSmoothLight;
 uniform int uFogMode;
 uniform float uFogStart;
@@ -76,11 +77,10 @@ float evalParticleDynLight(vec3 relPos) {
         return clamp(val, 0.0, 1.0);
     }
     float dynLight = 0.0;
+    vec3 camRelPos = relPos - uParticleToCamBlock;
     for (int i = 0; i < count; i++) {
         vec4 posRadSq = uLightPosRadius[i];
-        vec3 diff = (i == 0 && uLightCount.y > 0)
-                ? (vec3(0.0, 0.5, 0.0) - relPos)
-                : (posRadSq.xyz - worldRelBlock);
+        vec3 diff = posRadSq.xyz - camRelPos;
         if (dot(diff, diff) >= posRadSq.w) {
             continue;
         }
@@ -89,7 +89,11 @@ float evalParticleDynLight(vec3 relPos) {
         float effectiveDist = max(0.0, (ad.x + ad.y + ad.z) - 0.5);
         dynLight = max(dynLight, (colInt.y - effectiveDist) * colInt.x);
     }
-    return min(1.0, dynLight);
+    dynLight = min(1.0, dynLight);
+    if (uSmoothLight == 0) {
+        dynLight = floor(dynLight * 15.0 + 0.001) / 15.0;
+    }
+    return dynLight;
 }
 
 void main() {
@@ -113,7 +117,7 @@ void main() {
     vec3 pos = aRelPos + offset;
     gl_Position = uModelViewProj * vec4(pos, 1.0);
 
-    float u = (vid >= 2) ? aUvRect.z : aUvRect.x;
+    float u = (vid >= 2) ? aUvRect.x : aUvRect.z;
     float v = (vid == 1 || vid == 2) ? aUvRect.y : aUvRect.w;
     vTexCoord = vec2(u, v);
     float blockLight = aLight.x;
@@ -124,11 +128,17 @@ void main() {
     vColor = aColor;
 
     float fogFactor = 1.0;
-    if (uFogMode == 1 && uFogEnd > uFogStart) {
-        float fogDist = length(pos);
-        fogFactor = clamp(1.0 - smoothstep(uFogStart, uFogEnd, fogDist), 0.0, 1.0);
-        if (uFogDensity > 0.0 && uFogDensity != 1.0) {
-            fogFactor = pow(fogFactor, uFogDensity);
+    if (uFogMode == 1) {
+        if (uFogEnd <= uFogStart) {
+            fogFactor = 0.0;
+        } else {
+            float fogDist = length(pos);
+            float t = clamp((fogDist - uFogStart) / (uFogEnd - uFogStart), 0.0, 1.0);
+            if (uFogDensity > 0.0 && abs(uFogDensity - 1.0) > 1e-4) {
+                fogFactor = pow(clamp(1.0 - smoothstep(0.0, 1.0, t), 0.0, 1.0), uFogDensity);
+            } else {
+                fogFactor = 1.0 - t;
+            }
         }
     } else if (uFogMode == 2) {
         float fogDist = max(length(pos.xz), abs(pos.y));

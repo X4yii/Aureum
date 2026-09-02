@@ -47,7 +47,6 @@ public abstract class MixinParticle {
             cir.setReturnValue(applyDynamicLight(aureum$cachedStaticLight, ix, iy, iz));
             return;
         }
-        // Ensure vanilla getBrightnessForRender samples pure static world light without dynamic light contamination.
         renderer.setSamplingStaticLightOnly(true);
     }
 

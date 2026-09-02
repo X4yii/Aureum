@@ -2,9 +2,6 @@ package com.aureum.engine.pipeline.particle;
 
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 
-/**
- * Mixin-backed accessor for reading Particle fields without reflection or widening access transformers.
- */
 public interface ParticleAccessor {
     double aureum$getPrevPosX();
 
