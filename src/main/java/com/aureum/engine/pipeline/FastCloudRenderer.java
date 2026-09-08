@@ -4,10 +4,13 @@ import com.aureum.AureumMod;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.resources.IResource;
+import net.minecraft.client.resources.IResourceManager;
+import net.minecraft.client.resources.IResourceManagerReloadListener;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.Vec3d;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
+import org.lwjgl.opengl.GL30;
 import org.lwjgl.system.MemoryUtil;
 
 import javax.imageio.ImageIO;
@@ -16,11 +19,7 @@ import java.io.InputStream;
 import java.nio.FloatBuffer;
 import java.util.Arrays;
 
-/**
- * Static-VBO cloud renderer: meshes the periodic 256x256 cloud texture once using 2D greedy meshing
- * and modular face-culling, then only translates the cached VBO each frame.
- */
-public final class FastCloudRenderer {
+public final class FastCloudRenderer implements IResourceManagerReloadListener {
     public static final int GRID_SIZE = 256;
     public static final float CELL_SIZE = 12.0f;
     public static final float CLOUD_HEIGHT = 4.0f;
@@ -30,7 +29,12 @@ public final class FastCloudRenderer {
     private static final FastCloudRenderer INSTANCE = new FastCloudRenderer();
 
     private int vboId = 0;
-    private CloudMeshData meshData;
+    private int topStart, topCount;
+    private int bottomStart, bottomCount;
+    private int xSideStart, xSideCount;
+    private int zSideStart, zSideCount;
+    private int totalVertices = 0;
+    private boolean meshUploaded = false;
     private boolean builtFancy = false;
     private boolean loadFailed = false;
 
@@ -41,21 +45,30 @@ public final class FastCloudRenderer {
         return INSTANCE;
     }
 
+    @Override
+    public void onResourceManagerReload(IResourceManager resourceManager) {
+        invalidate();
+    }
+
     public void invalidate() {
         if (vboId != 0) {
             GL15.glDeleteBuffers(vboId);
             vboId = 0;
         }
-        meshData = null;
+        meshUploaded = false;
+        totalVertices = 0;
         loadFailed = false;
     }
 
     public boolean render(float partialTicks, double camX, double camY, double camZ) {
         Minecraft mc = Minecraft.getMinecraft();
-        if (!AureumMod.getConfig().enableFastClouds || mc.world == null || mc.world.provider.getCloudRenderer() != null) {
+        if (!AureumMod.getConfig().enableFastClouds
+                || mc.world == null
+                || !mc.world.provider.isSurfaceWorld()
+                || mc.world.provider.getCloudRenderer() != null) {
             return false;
         }
-        int cloudsMode = mc.gameSettings.clouds;
+        int cloudsMode = mc.gameSettings.shouldRenderClouds();
         if (cloudsMode == 0) {
             return true;
         }
@@ -63,7 +76,7 @@ public final class FastCloudRenderer {
         if (!ensureMeshUploaded(mc, fancy)) {
             return false;
         }
-        if (meshData.totalVertices() == 0) {
+        if (totalVertices == 0) {
             return true;
         }
 
@@ -79,73 +92,81 @@ public final class FastCloudRenderer {
         double offsetZ = worldZ - Math.floor(worldZ / TILE_WORLD_SIZE) * TILE_WORLD_SIZE;
         float cloudY = mc.world.provider.getCloudHeight() - (float) camY + 0.33f;
 
+        int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
         GlStateManager.disableCull();
         GlStateManager.disableTexture2D();
         GlStateManager.enableBlend();
         GlStateManager.tryBlendFuncSeparate(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ZERO);
 
+        GL30.glBindVertexArray(0);
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vboId);
         GL11.glEnableClientState(GL11.GL_VERTEX_ARRAY);
         GL11.glVertexPointer(3, GL11.GL_FLOAT, 12, 0L);
 
-        float drawRadius = Math.max(DRAW_RADIUS_BLOCKS, (mc.gameSettings.renderDistanceChunks + 4) * 16.0f);
-        int minTx = offsetX < drawRadius ? -1 : 0;
-        int maxTx = (TILE_WORLD_SIZE - offsetX) < drawRadius ? 1 : 0;
-        int minTz = offsetZ < drawRadius ? -1 : 0;
-        int maxTz = (TILE_WORLD_SIZE - offsetZ) < drawRadius ? 1 : 0;
+        try {
+            float drawRadius = Math.max(DRAW_RADIUS_BLOCKS, (mc.gameSettings.renderDistanceChunks + 4) * 16.0f);
+            int minTx = offsetX < drawRadius ? -1 : 0;
+            int maxTx = (TILE_WORLD_SIZE - offsetX) < drawRadius ? 1 : 0;
+            int minTz = offsetZ < drawRadius ? -1 : 0;
+            int maxTz = (TILE_WORLD_SIZE - offsetZ) < drawRadius ? 1 : 0;
 
-        for (int tz = minTz; tz <= maxTz; tz++) {
-            float transZ = (float) (-offsetZ + tz * TILE_WORLD_SIZE);
-            for (int tx = minTx; tx <= maxTx; tx++) {
-                float transX = (float) (-offsetX + tx * TILE_WORLD_SIZE);
-                GlStateManager.pushMatrix();
-                GlStateManager.translate(transX, cloudY, transZ);
-                if (fancy) {
-                    GlStateManager.colorMask(false, false, false, false);
-                    drawAllRanges(cr, cg, cb, false);
-                    GlStateManager.colorMask(true, true, true, true);
-                    drawAllRanges(cr, cg, cb, true);
-                } else {
-                    GlStateManager.color(cr, cg, cb, 0.8f);
-                    GL11.glDrawArrays(GL11.GL_QUADS, meshData.bottomStart(), meshData.bottomCount());
+            for (int tz = minTz; tz <= maxTz; tz++) {
+                float transZ = (float) (-offsetZ + tz * TILE_WORLD_SIZE);
+                for (int tx = minTx; tx <= maxTx; tx++) {
+                    float transX = (float) (-offsetX + tx * TILE_WORLD_SIZE);
+                    GlStateManager.pushMatrix();
+                    GlStateManager.translate(transX, cloudY, transZ);
+                    if (fancy) {
+                        GlStateManager.colorMask(false, false, false, false);
+                        drawAllRanges(cr, cg, cb, false);
+                        GlStateManager.colorMask(true, true, true, true);
+                        drawAllRanges(cr, cg, cb, true);
+                    } else {
+                        GlStateManager.color(cr, cg, cb, 0.8f);
+                        GL11.glDrawArrays(GL11.GL_QUADS, bottomStart, bottomCount);
+                    }
+                    GlStateManager.popMatrix();
                 }
-                GlStateManager.popMatrix();
             }
+        } finally {
+            GL11.glDisableClientState(GL11.GL_VERTEX_ARRAY);
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
+            if (prevVao != 0) {
+                GL30.glBindVertexArray(prevVao);
+            }
+            GlStateManager.colorMask(true, true, true, true);
+            GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
+            GlStateManager.disableBlend();
+            GlStateManager.enableTexture2D();
+            GlStateManager.enableCull();
         }
-
-        GL11.glDisableClientState(GL11.GL_VERTEX_ARRAY);
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
-        GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
-        GlStateManager.disableBlend();
-        GlStateManager.enableTexture2D();
-        GlStateManager.enableCull();
         return true;
     }
 
     private void drawAllRanges(float cr, float cg, float cb, boolean setColors) {
-        if (meshData.topCount() > 0) {
+        if (topCount > 0) {
             if (setColors) {
                 GlStateManager.color(cr, cg, cb, 0.8f);
             }
-            GL11.glDrawArrays(GL11.GL_QUADS, meshData.topStart(), meshData.topCount());
+            GL11.glDrawArrays(GL11.GL_QUADS, topStart, topCount);
         }
-        if (meshData.bottomCount() > 0) {
+        if (bottomCount > 0) {
             if (setColors) {
                 GlStateManager.color(cr * 0.7f, cg * 0.7f, cb * 0.7f, 0.8f);
             }
-            GL11.glDrawArrays(GL11.GL_QUADS, meshData.bottomStart(), meshData.bottomCount());
+            GL11.glDrawArrays(GL11.GL_QUADS, bottomStart, bottomCount);
         }
-        if (meshData.xSideCount() > 0) {
+        if (xSideCount > 0) {
             if (setColors) {
                 GlStateManager.color(cr * 0.9f, cg * 0.9f, cb * 0.9f, 0.8f);
             }
-            GL11.glDrawArrays(GL11.GL_QUADS, meshData.xSideStart(), meshData.xSideCount());
+            GL11.glDrawArrays(GL11.GL_QUADS, xSideStart, xSideCount);
         }
-        if (meshData.zSideCount() > 0) {
+        if (zSideCount > 0) {
             if (setColors) {
                 GlStateManager.color(cr * 0.8f, cg * 0.8f, cb * 0.8f, 0.8f);
             }
-            GL11.glDrawArrays(GL11.GL_QUADS, meshData.zSideStart(), meshData.zSideCount());
+            GL11.glDrawArrays(GL11.GL_QUADS, zSideStart, zSideCount);
         }
     }
 
@@ -153,7 +174,7 @@ public final class FastCloudRenderer {
         if (loadFailed) {
             return false;
         }
-        if (vboId != 0 && meshData != null && builtFancy == fancy) {
+        if (meshUploaded && vboId != 0 && builtFancy == fancy) {
             return true;
         }
         boolean[] solid = loadCloudMask(mc);
@@ -176,7 +197,16 @@ public final class FastCloudRenderer {
                 MemoryUtil.memFree(buf);
             }
         }
-        this.meshData = data;
+        this.topStart = data.topStart();
+        this.topCount = data.topCount();
+        this.bottomStart = data.bottomStart();
+        this.bottomCount = data.bottomCount();
+        this.xSideStart = data.xSideStart();
+        this.xSideCount = data.xSideCount();
+        this.zSideStart = data.zSideStart();
+        this.zSideCount = data.zSideCount();
+        this.totalVertices = data.totalVertices();
+        this.meshUploaded = true;
         this.builtFancy = fancy;
         return true;
     }
@@ -185,13 +215,17 @@ public final class FastCloudRenderer {
         try (IResource res = mc.getResourceManager().getResource(CLOUDS_TEXTURE);
              InputStream is = res.getInputStream()) {
             BufferedImage img = ImageIO.read(is);
-            if (img == null || img.getWidth() != GRID_SIZE || img.getHeight() != GRID_SIZE) {
+            if (img == null || img.getWidth() <= 0 || img.getHeight() <= 0) {
                 return null;
             }
+            int w = img.getWidth();
+            int h = img.getHeight();
             boolean[] solid = new boolean[GRID_SIZE * GRID_SIZE];
             for (int z = 0; z < GRID_SIZE; z++) {
+                int sz = (z * h) / GRID_SIZE;
                 for (int x = 0; x < GRID_SIZE; x++) {
-                    int argb = img.getRGB(x, z);
+                    int sx = (x * w) / GRID_SIZE;
+                    int argb = img.getRGB(sx, sz);
                     int alpha = (argb >>> 24) & 0xFF;
                     solid[z * GRID_SIZE + x] = alpha >= 128;
                 }
@@ -236,7 +270,6 @@ public final class FastCloudRenderer {
         int zSideCount = 0;
 
         if (fancy) {
-            // West (-X) and East (+X) faces, greedy-merged along Z
             for (int x = 0; x < GRID_SIZE; x++) {
                 int xPrev = (x - 1) & (GRID_SIZE - 1);
                 int xNext = (x + 1) & (GRID_SIZE - 1);
@@ -246,7 +279,6 @@ public final class FastCloudRenderer {
             xSideCount = out.vertexCount() - xSideStart;
 
             zSideStart = out.vertexCount();
-            // North (-Z) and South (+Z) faces, greedy-merged along X
             for (int z = 0; z < GRID_SIZE; z++) {
                 int zPrev = (z - 1) & (GRID_SIZE - 1);
                 int zNext = (z + 1) & (GRID_SIZE - 1);

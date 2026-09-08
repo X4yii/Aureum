@@ -1,11 +1,27 @@
 package com.aureum.engine.pipeline;
 
+import net.minecraft.block.Block;
+
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 public final class CompatibilityFallback {
+    private final Set<Block> mainThreadBlocks = ConcurrentHashMap.newKeySet();
     private final AtomicLong fallbackBlockCount = new AtomicLong();
     private final AtomicLong clampedVertexCount = new AtomicLong();
     private final AtomicLong skippedQuadCount = new AtomicLong();
+
+    public boolean markBlockRequiresMainThread(Block block) {
+        if (block == null) {
+            return false;
+        }
+        return mainThreadBlocks.add(block);
+    }
+
+    public boolean requiresMainThreadCapture(Block block) {
+        return block != null && mainThreadBlocks.contains(block);
+    }
 
     public void recordFallbackBlock() {
         fallbackBlockCount.incrementAndGet();
@@ -35,5 +51,9 @@ public final class CompatibilityFallback {
         fallbackBlockCount.set(0);
         clampedVertexCount.set(0);
         skippedQuadCount.set(0);
+    }
+
+    public void clearLearnedBlocks() {
+        mainThreadBlocks.clear();
     }
 }

@@ -110,10 +110,13 @@ public final class SmartAnimationTracker {
         if (name == null) {
             return true;
         }
-        return name.startsWith("minecraft:items/")
-                || name.startsWith("items/")
-                || name.contains("compass")
-                || name.contains("clock");
+        int colon = name.indexOf(':');
+        String path = colon >= 0 ? name.substring(colon + 1) : name;
+        return path.startsWith("items/")
+                || path.startsWith("item/")
+                || path.contains("compass")
+                || path.contains("clock")
+                || path.contains("fire_layer_");
     }
 
     public static void reset() {
