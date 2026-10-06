@@ -20,10 +20,6 @@ public final class TranslucentIndexSorter {
         return indices;
     }
 
-    /**
-     * Sorts quads back-to-front into {@code outIndices} (must have length {@code >= (centroids.length / 3) * 6})
-     * using thread-local scratch buffers to avoid per-frame allocations.
-     */
     public static int sortQuadIndicesInto(
             float[] centroids,
             float camLocalX, float camLocalY, float camLocalZ,
@@ -90,24 +86,51 @@ public final class TranslucentIndexSorter {
     }
 
     private static void quickSortDescending(int[] order, float[] distSq, int low, int high) {
-        if (low >= high) {
-            return;
-        }
-        float pivot = distSq[order[(low + high) >>> 1]];
-        int i = low;
-        int j = high;
-        while (i <= j) {
-            while (distSq[order[i]] > pivot) i++;
-            while (distSq[order[j]] < pivot) j--;
-            if (i <= j) {
-                int tmp = order[i];
-                order[i] = order[j];
-                order[j] = tmp;
-                i++;
-                j--;
+        while (high - low > 15) {
+            int mid = (low + high) >>> 1;
+            float a = distSq[order[low]];
+            float b = distSq[order[mid]];
+            float c = distSq[order[high]];
+            float pivot;
+            if (a >= b) {
+                pivot = (b >= c) ? b : Math.min(a, c);
+            } else {
+                pivot = (a >= c) ? a : Math.min(b, c);
+            }
+            int i = low;
+            int j = high;
+            while (i <= j) {
+                while (distSq[order[i]] > pivot) i++;
+                while (distSq[order[j]] < pivot) j--;
+                if (i <= j) {
+                    int tmp = order[i];
+                    order[i] = order[j];
+                    order[j] = tmp;
+                    i++;
+                    j--;
+                }
+            }
+            if (j - low < high - i) {
+                if (low < j) {
+                    quickSortDescending(order, distSq, low, j);
+                }
+                low = i;
+            } else {
+                if (i < high) {
+                    quickSortDescending(order, distSq, i, high);
+                }
+                high = j;
             }
         }
-        if (low < j) quickSortDescending(order, distSq, low, j);
-        if (i < high) quickSortDescending(order, distSq, i, high);
+        for (int i = low + 1; i <= high; i++) {
+            int key = order[i];
+            float keyDist = distSq[key];
+            int j = i - 1;
+            while (j >= low && distSq[order[j]] < keyDist) {
+                order[j + 1] = order[j];
+                j--;
+            }
+            order[j + 1] = key;
+        }
     }
 }

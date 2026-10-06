@@ -57,12 +57,15 @@ public final class VertexFormat20B {
             float u, float v,
             int packedNormalFlags
     ) {
+        int clampedBl = Math.max(0, Math.min(255, blockLight255));
+        int clampedSl = Math.max(0, Math.min(255, skyLight255));
+
         segment.set(SHORT_LE, byteOffset + OFFSET_POS, (short) quantizePos(x));
         segment.set(SHORT_LE, byteOffset + OFFSET_POS + 2, (short) quantizePos(y));
         segment.set(SHORT_LE, byteOffset + OFFSET_POS + 4, (short) quantizePos(z));
 
-        segment.set(ValueLayout.JAVA_BYTE, byteOffset + OFFSET_LIGHT, (byte) (blockLight255 & 0xFF));
-        segment.set(ValueLayout.JAVA_BYTE, byteOffset + OFFSET_LIGHT + 1, (byte) (skyLight255 & 0xFF));
+        segment.set(ValueLayout.JAVA_BYTE, byteOffset + OFFSET_LIGHT, (byte) clampedBl);
+        segment.set(ValueLayout.JAVA_BYTE, byteOffset + OFFSET_LIGHT + 1, (byte) clampedSl);
 
         segment.set(INT_LE, byteOffset + OFFSET_COLOR, rgbaColor);
 

@@ -11,10 +11,6 @@ import net.minecraftforge.fml.client.registry.ClientRegistry;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import org.lwjgl.input.Keyboard;
 
-/**
- * Smooth, scroll-adjustable camera zoom with optional cinematic camera, sensitivity scaling, and hand hiding.
- * Safeguards user options.txt by restoring smoothCamera and mouseSensitivity immediately on release or GUI open.
- */
 public final class ZoomController {
     public static final float MIN_SCROLL_DIVISOR = AureumConfig.MIN_ZOOM_DIVISOR;
     public static final float MAX_SCROLL_DIVISOR = AureumConfig.MAX_ZOOM_DIVISOR;
@@ -39,7 +35,7 @@ public final class ZoomController {
 
     public static void registerKeybind() {
         if (zoomKey == null) {
-            zoomKey = new KeyBinding("key.aureum.zoom", Keyboard.KEY_C, "Aureum");
+            zoomKey = new KeyBinding("key.aureum.zoom", Keyboard.KEY_C, "key.categories.aureum");
             ClientRegistry.registerKeyBinding(zoomKey);
         }
     }
@@ -79,6 +75,9 @@ public final class ZoomController {
 
     @SubscribeEvent
     public void onFovModifier(EntityViewRenderEvent.FOVModifier event) {
+        if (com.aureum.engine.AureumWorldRenderer.getInstance().isRenderingHand()) {
+            return;
+        }
         Minecraft mc = Minecraft.getMinecraft();
         AureumConfig cfg = AureumMod.getConfig();
         if (mc == null || mc.gameSettings == null) {
@@ -112,15 +111,15 @@ public final class ZoomController {
                 }
                 if (savedMouseSensitivity >= 0.0f) {
                     float scale = 1.0f / Math.max(1.0f, currentDivisor * 0.65f);
-                    mc.gameSettings.mouseSensitivity = Math.max(0.05f, savedMouseSensitivity * scale);
+                    mc.gameSettings.mouseSensitivity = Math.min(savedMouseSensitivity, Math.max(0.01f, savedMouseSensitivity * scale));
                 }
             }
         }
 
         float target = held ? activeScrollDivisor : 1.0f;
         currentDivisor = stepDivisor(currentDivisor, target, cfg.zoomSmooth, dt);
-        if (currentDivisor > 1.001f) {
-            event.setFOV(event.getFOV() / currentDivisor);
+        if (currentDivisor > 1.001f && !com.aureum.engine.AureumWorldRenderer.getInstance().isRenderingHand()) {
+            event.setFOV(Math.max(1.0f, event.getFOV() / currentDivisor));
         }
     }
 
@@ -136,6 +135,11 @@ public final class ZoomController {
             activeScrollDivisor = clampScrollDivisor(activeScrollDivisor * factor);
             event.setCanceled(true);
         }
+    }
+
+    public void restoreOnShutdown(Minecraft mc) {
+        wasZoomHeld = false;
+        restoreCameraSettings(mc);
     }
 
     private void restoreCameraSettings(Minecraft mc) {

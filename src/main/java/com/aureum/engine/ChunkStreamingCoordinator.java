@@ -12,15 +12,14 @@ import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
-/**
- * Coordinates section scheduling, dirty rebuild queues, radial chunk discovery, and chunk load/unload tracking.
- */
 public final class ChunkStreamingCoordinator {
     private final ChunkLoadScheduler loadScheduler = new ChunkLoadScheduler();
     private final LongOpenHashSet scheduledSections = new LongOpenHashSet(4096);
     private final LongOpenHashSet dirtySections = new LongOpenHashSet(512);
     private final LongOpenHashSet neighborDirtySections = new LongOpenHashSet(512);
+    private final LongOpenHashSet vramEvictedSections = new LongOpenHashSet(256);
     private final Long2IntOpenHashMap sectionVersions = new Long2IntOpenHashMap(4096);
+    private final Long2IntFunction versionLookup = sectionVersions::get;
 
     private int globalVersionCounter = 0;
     private int dirtyRetryCooldown = 0;
@@ -31,6 +30,11 @@ public final class ChunkStreamingCoordinator {
     private int lastDiscoveredCz = Integer.MIN_VALUE;
     private int lastDiscoveredRd = -1;
     private boolean radialDiscoveryPending = true;
+    private boolean vramDiscoveryPaused = false;
+    private boolean lastDrainRemovedSection = false;
+    private boolean foundUnscheduledFlag = false;
+    private boolean sawUninitializedFlag = false;
+    private boolean hitCandidateLimitFlag = false;
 
     public ChunkStreamingCoordinator() {
         sectionVersions.defaultReturnValue(0);
@@ -40,6 +44,7 @@ public final class ChunkStreamingCoordinator {
         scheduledSections.clear();
         dirtySections.clear();
         neighborDirtySections.clear();
+        vramEvictedSections.clear();
         sectionVersions.clear();
         dirtyRetryCooldown = 0;
         borderWatchdogCursor = 0;
@@ -49,6 +54,8 @@ public final class ChunkStreamingCoordinator {
         lastDiscoveredCz = Integer.MIN_VALUE;
         lastDiscoveredRd = -1;
         radialDiscoveryPending = true;
+        vramDiscoveryPaused = false;
+        lastDrainRemovedSection = false;
     }
 
     public static boolean isSectionChunkLoaded(WorldClient world, long key) {
@@ -62,14 +69,26 @@ public final class ChunkStreamingCoordinator {
     }
 
     public Long2IntFunction getSectionVersions() {
-        return key -> sectionVersions.get(key);
+        return versionLookup;
+    }
+
+    public boolean didLastDrainRemoveSection() {
+        return lastDrainRemovedSection;
     }
 
     public void markBlockRangeDirty(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        int spanX = maxX - minX;
+        int spanY = maxY - minY;
+        int spanZ = maxZ - minZ;
+        if (spanX >= 15 && spanX <= 16 && spanZ >= 15 && spanZ <= 16 && spanY >= 254) {
+            handleFullChunkRangeUpdate(minX, minZ, maxX, maxZ);
+            return;
+        }
+
         int minCx = minX >> 4;
         int maxCx = maxX >> 4;
         int minSy = Math.max(0, minY >> 4);
-        int maxSy = Math.min(15, maxY >> 4);
+        int maxSy = Math.min(EngineConstants.WORLD_SECTIONS_Y - 1, maxY >> 4);
         int minCz = minZ >> 4;
         int maxCz = maxZ >> 4;
         for (int cx = minCx; cx <= maxCx; cx++) {
@@ -78,55 +97,51 @@ public final class ChunkStreamingCoordinator {
                     long key = SectionPosKey.packKey(cx, sy, cz);
                     scheduledSections.remove(key);
                     neighborDirtySections.remove(key);
+                    vramEvictedSections.remove(key);
                     dirtySections.add(key);
                 }
             }
         }
-        if ((minX & 15) == 0) {
-            markNeighborColumnRangeDirty(minCx - 1, minSy, maxSy, minCz, maxCz);
+
+        int nMinCx = (minX - 1) >> 4;
+        int nMaxCx = (maxX + 1) >> 4;
+        int nMinSy = Math.max(0, (minY - 1) >> 4);
+        int nMaxSy = Math.min(EngineConstants.WORLD_SECTIONS_Y - 1, (maxY + 1) >> 4);
+        int nMinCz = (minZ - 1) >> 4;
+        int nMaxCz = (maxZ + 1) >> 4;
+        for (int cx = nMinCx; cx <= nMaxCx; cx++) {
+            for (int sy = nMinSy; sy <= nMaxSy; sy++) {
+                for (int cz = nMinCz; cz <= nMaxCz; cz++) {
+                    if (cx >= minCx && cx <= maxCx && sy >= minSy && sy <= maxSy && cz >= minCz && cz <= maxCz) {
+                        continue;
+                    }
+                    markNeighborSectionIfScheduled(cx, sy, cz);
+                }
+            }
         }
-        if ((maxX & 15) == 15) {
-            markNeighborColumnRangeDirty(maxCx + 1, minSy, maxSy, minCz, maxCz);
-        }
-        if ((minZ & 15) == 0) {
-            markNeighborRowRangeDirty(minCx, maxCx, minSy, maxSy, minCz - 1);
-        }
-        if ((maxZ & 15) == 15) {
-            markNeighborRowRangeDirty(minCx, maxCx, minSy, maxSy, maxCz + 1);
-        }
-        if ((minY & 15) == 0 && minSy > 0) {
-            markNeighborSliceRangeDirty(minCx, maxCx, minSy - 1, minCz, maxCz);
-        }
-        if ((maxY & 15) == 15 && maxSy < 15) {
-            markNeighborSliceRangeDirty(minCx, maxCx, maxSy + 1, minCz, maxCz);
-        }
+
         dirtyRetryCooldown = 0;
-        radialScanCursor = 0;
         radialDiscoveryPending = true;
     }
 
-    private void markNeighborColumnRangeDirty(int cx, int minSy, int maxSy, int minCz, int maxCz) {
-        for (int sy = minSy; sy <= maxSy; sy++) {
-            for (int cz = minCz; cz <= maxCz; cz++) {
-                markNeighborSectionIfScheduled(cx, sy, cz);
+    private void handleFullChunkRangeUpdate(int minX, int minZ, int maxX, int maxZ) {
+        int centerCx = (minX + maxX) >> 5;
+        int centerCz = (minZ + maxZ) >> 5;
+        for (int sy = 0; sy < EngineConstants.WORLD_SECTIONS_Y; sy++) {
+            long centerKey = SectionPosKey.packKey(centerCx, sy, centerCz);
+            if (scheduledSections.contains(centerKey)) {
+                neighborDirtySections.add(centerKey);
+            }
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    if (dx == 0 && dz == 0) {
+                        continue;
+                    }
+                    markNeighborSectionIfScheduled(centerCx + dx, sy, centerCz + dz);
+                }
             }
         }
-    }
-
-    private void markNeighborRowRangeDirty(int minCx, int maxCx, int minSy, int maxSy, int cz) {
-        for (int cx = minCx; cx <= maxCx; cx++) {
-            for (int sy = minSy; sy <= maxSy; sy++) {
-                markNeighborSectionIfScheduled(cx, sy, cz);
-            }
-        }
-    }
-
-    private void markNeighborSliceRangeDirty(int minCx, int maxCx, int sy, int minCz, int maxCz) {
-        for (int cx = minCx; cx <= maxCx; cx++) {
-            for (int cz = minCz; cz <= maxCz; cz++) {
-                markNeighborSectionIfScheduled(cx, sy, cz);
-            }
-        }
+        radialDiscoveryPending = true;
     }
 
     private void markNeighborSectionIfScheduled(int cx, int sy, int cz) {
@@ -140,7 +155,7 @@ public final class ChunkStreamingCoordinator {
         int cx = x >> 4;
         int sy = y >> 4;
         int cz = z >> 4;
-        if (sy >= 0 && sy < 16) {
+        if (sy >= 0 && sy < EngineConstants.WORLD_SECTIONS_Y) {
             long key = SectionPosKey.packKey(cx, sy, cz);
             neighborDirtySections.remove(key);
             dirtySections.add(key);
@@ -148,71 +163,79 @@ public final class ChunkStreamingCoordinator {
         int lx = x & 15;
         int ly = y & 15;
         int lz = z & 15;
-        if (lx == 0) markSectionDirty(cx - 1, sy, cz);
-        else if (lx == 15) markSectionDirty(cx + 1, sy, cz);
-        if (ly == 0 && sy > 0) markSectionDirty(cx, sy - 1, cz);
-        else if (ly == 15 && sy < 15) markSectionDirty(cx, sy + 1, cz);
-        if (lz == 0) markSectionDirty(cx, sy, cz - 1);
-        else if (lz == 15) markSectionDirty(cx, sy, cz + 1);
+        int minDx = lx == 0 ? -1 : 0;
+        int maxDx = lx == 15 ? 1 : 0;
+        int minDy = ly == 0 ? -1 : 0;
+        int maxDy = ly == 15 ? 1 : 0;
+        int minDz = lz == 0 ? -1 : 0;
+        int maxDz = lz == 15 ? 1 : 0;
+        for (int dy = minDy; dy <= maxDy; dy++) {
+            int nsy = sy + dy;
+            if (nsy < 0 || nsy >= EngineConstants.WORLD_SECTIONS_Y) {
+                continue;
+            }
+            for (int dz = minDz; dz <= maxDz; dz++) {
+                for (int dx = minDx; dx <= maxDx; dx++) {
+                    if (dx == 0 && dy == 0 && dz == 0) {
+                        continue;
+                    }
+                    markNeighborSectionIfScheduled(cx + dx, nsy, cz + dz);
+                }
+            }
+        }
         dirtyRetryCooldown = 0;
-        radialScanCursor = 0;
         radialDiscoveryPending = true;
     }
 
     public void markSectionDirty(int chunkX, int sectionY, int chunkZ) {
-        if (sectionY < 0 || sectionY >= 16) {
+        if (sectionY < 0 || sectionY >= EngineConstants.WORLD_SECTIONS_Y) {
             return;
         }
         long key = SectionPosKey.packKey(chunkX, sectionY, chunkZ);
         neighborDirtySections.remove(key);
+        vramEvictedSections.remove(key);
         dirtySections.add(key);
         dirtyRetryCooldown = 0;
-        radialScanCursor = 0;
         radialDiscoveryPending = true;
     }
 
     public void onChunkLoaded(WorldClient world, int chunkX, int chunkZ) {
-        for (int sy = 0; sy < 16; sy++) {
-            scheduledSections.remove(SectionPosKey.packKey(chunkX, sy, chunkZ));
+        for (int sy = 0; sy < EngineConstants.WORLD_SECTIONS_Y; sy++) {
+            long key = SectionPosKey.packKey(chunkX, sy, chunkZ);
+            scheduledSections.remove(key);
+            vramEvictedSections.remove(key);
         }
         var provider = world.getChunkProvider();
-        Chunk loaded = provider.getLoadedChunk(chunkX, chunkZ);
-        ExtendedBlockStorage[] loadedStorages = (loaded != null && !loaded.isEmpty())
-                ? loaded.getBlockStorageArray()
-                : null;
-        if (loadedStorages != null) {
-            int[] dx = {-1, 1, 0, 0};
-            int[] dz = {0, 0, -1, 1};
-            for (int i = 0; i < 4; i++) {
-                int nx = chunkX + dx[i];
-                int nz = chunkZ + dz[i];
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if (dx == 0 && dz == 0) {
+                    continue;
+                }
+                int nx = chunkX + dx;
+                int nz = chunkZ + dz;
                 Chunk neighbor = provider.getLoadedChunk(nx, nz);
                 if (neighbor == null || neighbor.isEmpty()) {
                     continue;
                 }
                 ExtendedBlockStorage[] storages = neighbor.getBlockStorageArray();
-                for (int sy = 0; sy < 16; sy++) {
-                    if (loadedStorages[sy] != null && !loadedStorages[sy].isEmpty()
-                            && storages[sy] != null && !storages[sy].isEmpty()) {
-                        long nKey = SectionPosKey.packKey(nx, sy, nz);
-                        if (scheduledSections.contains(nKey) && !dirtySections.contains(nKey)) {
-                            neighborDirtySections.add(nKey);
-                        }
+                for (int sy = 0; sy < EngineConstants.WORLD_SECTIONS_Y; sy++) {
+                    if (storages[sy] != null && !storages[sy].isEmpty()) {
+                        markNeighborSectionIfScheduled(nx, sy, nz);
                     }
                 }
             }
         }
         dirtyRetryCooldown = 0;
-        radialScanCursor = 0;
         radialDiscoveryPending = true;
     }
 
     public void onChunkUnloaded(ChunkMeshingPipeline pipeline, ChunkRenderBackend backend, int chunkX, int chunkZ) {
-        for (int sy = 0; sy < 16; sy++) {
+        for (int sy = 0; sy < EngineConstants.WORLD_SECTIONS_Y; sy++) {
             long key = SectionPosKey.packKey(chunkX, sy, chunkZ);
             scheduledSections.remove(key);
             dirtySections.remove(key);
             neighborDirtySections.remove(key);
+            vramEvictedSections.remove(key);
             sectionVersions.remove(key);
             pipeline.invalidateSection(key);
             backend.removeSection(chunkX, sy, chunkZ);
@@ -223,14 +246,18 @@ public final class ChunkStreamingCoordinator {
         for (int i = 0, n = evictedKeys.size(); i < n; i++) {
             long k = evictedKeys.getLong(i);
             scheduledSections.remove(k);
+            dirtySections.remove(k);
+            neighborDirtySections.remove(k);
             sectionVersions.remove(k);
+            vramEvictedSections.add(k);
             pipeline.invalidateSection(k);
         }
-        radialDiscoveryPending = true;
+        vramDiscoveryPaused = true;
     }
 
     public void drainDirty(WorldClient world, ChunkMeshingPipeline pipeline, ChunkRenderBackend backend,
                            long deadline, double camX, double camY, double camZ) {
+        lastDrainRemovedSection = false;
         boolean dirtyRemain = false;
         if (!dirtySections.isEmpty() && dirtyRetryCooldown <= 0) {
             dirtyRemain = drainSectionQueue(world, pipeline, backend, dirtySections, deadline, camX, camY, camZ, true);
@@ -250,13 +277,33 @@ public final class ChunkStreamingCoordinator {
             ChunkMeshingPipeline pipeline,
             CameraState realCamera,
             int renderDist,
-            long deadline
+            long deadline,
+            long vramCapacityBytes,
+            long vramBudgetBytes
     ) {
-        if (realCamera.chunkX() != lastDiscoveredCx
+        boolean cameraChunkMoved = realCamera.chunkX() != lastDiscoveredCx
                 || realCamera.chunkZ() != lastDiscoveredCz
-                || renderDist != lastDiscoveredRd) {
+                || renderDist != lastDiscoveredRd;
+        if (vramBudgetBytes > 0L && vramBudgetBytes < Long.MAX_VALUE) {
+            long highWater = (vramBudgetBytes * 9L) / 10L;
+            long lowWater = (vramBudgetBytes * 8L) / 10L;
+            if (vramCapacityBytes >= highWater) {
+                vramDiscoveryPaused = true;
+            } else if (vramDiscoveryPaused && vramCapacityBytes <= lowWater) {
+                vramDiscoveryPaused = false;
+                vramEvictedSections.clear();
+                radialDiscoveryPending = true;
+            }
+        }
+        if (cameraChunkMoved) {
             radialDiscoveryPending = true;
             radialScanCursor = 0;
+            if (!vramDiscoveryPaused) {
+                vramEvictedSections.clear();
+            }
+        }
+        if (vramDiscoveryPaused) {
+            return;
         }
         if (!radialDiscoveryPending && ((watchdogFrameCounter++ & 7) == 0)) {
             if (detectUnscheduledLoadedSection(world, realCamera.chunkX(), realCamera.chunkZ(), renderDist)) {
@@ -297,9 +344,12 @@ public final class ChunkStreamingCoordinator {
         if (queue.isEmpty()) {
             return false;
         }
+        int maxPending = Math.max(32, pipeline.getWorkerThreadCount() * 16);
+        if (pipeline.getPendingTaskCount() >= maxPending || System.nanoTime() >= deadline) {
+            return true;
+        }
         loadScheduler.collectDirtyCandidates(queue, camX, camY, camZ);
         var provider = world.getChunkProvider();
-        int maxPending = Math.max(32, pipeline.getWorkerThreadCount() * 16);
         int scheduled = 0;
 
         for (int i = 0, n = loadScheduler.size(); i < n; i++) {
@@ -311,16 +361,17 @@ public final class ChunkStreamingCoordinator {
             int sy = SectionPosKey.unpackSectionY(key);
             int cz = SectionPosKey.unpackChunkZ(key);
             Chunk c = provider.getLoadedChunk(cx, cz);
+            queue.remove(key);
             if (c == null || c.isEmpty()) {
                 continue;
             }
-            queue.remove(key);
-            ExtendedBlockStorage ebs = (sy >= 0 && sy < 16) ? c.getBlockStorageArray()[sy] : null;
+            ExtendedBlockStorage ebs = (sy >= 0 && sy < EngineConstants.WORLD_SECTIONS_Y) ? c.getBlockStorageArray()[sy] : null;
             if (ebs == null || ebs.isEmpty()) {
                 scheduledSections.remove(key);
                 sectionVersions.remove(key);
                 pipeline.invalidateSection(key);
                 backend.removeSection(cx, sy, cz);
+                lastDrainRemovedSection = true;
                 continue;
             }
             int version = nextSectionVersion(key);
@@ -333,7 +384,7 @@ public final class ChunkStreamingCoordinator {
 
     private boolean detectUnscheduledLoadedSection(WorldClient world, int camCx, int camCz, int renderDist) {
         var provider = world.getChunkProvider();
-        boolean[] found = {false};
+        foundUnscheduledFlag = false;
         borderWatchdogCursor = ChunkLoadScheduler.scanRadialWindow(
                 camCx, camCz, renderDist, borderWatchdogCursor, 48, (cx, cz) -> {
                     Chunk c = provider.getLoadedChunk(cx, cz);
@@ -341,18 +392,19 @@ public final class ChunkStreamingCoordinator {
                         return true;
                     }
                     ExtendedBlockStorage[] storages = c.getBlockStorageArray();
-                    for (int sy = 0; sy < 16; sy++) {
+                    for (int sy = 0; sy < EngineConstants.WORLD_SECTIONS_Y; sy++) {
                         ExtendedBlockStorage ebs = storages[sy];
                         if (ebs != null && !ebs.isEmpty()) {
-                            if (!scheduledSections.contains(SectionPosKey.packKey(cx, sy, cz))) {
-                                found[0] = true;
+                            long key = SectionPosKey.packKey(cx, sy, cz);
+                            if (!scheduledSections.contains(key) && !vramEvictedSections.contains(key)) {
+                                foundUnscheduledFlag = true;
                                 return false;
                             }
                         }
                     }
                     return true;
                 });
-        return found[0];
+        return foundUnscheduledFlag;
     }
 
     private boolean scheduleRadialSections(
@@ -373,8 +425,8 @@ public final class ChunkStreamingCoordinator {
         var provider = world.getChunkProvider();
         loadScheduler.clear();
         int candidateLimit = maxPending * 2;
-        boolean[] sawUninitializedChunk = {false};
-        boolean[] hitCandidateLimit = {false};
+        sawUninitializedFlag = false;
+        hitCandidateLimitFlag = false;
 
         int maxScanChunks = Math.max(64, (renderDist * 2 + 1) * 4);
         radialScanCursor = ChunkLoadScheduler.scanRadialWindow(camCx, camCz, renderDist, radialScanCursor, maxScanChunks, (cx, cz) -> {
@@ -391,7 +443,7 @@ public final class ChunkStreamingCoordinator {
                 }
             }
             if (!anyInitialized) {
-                sawUninitializedChunk[0] = true;
+                sawUninitializedFlag = true;
                 return true;
             }
             for (int sy = 0; sy < EngineConstants.WORLD_SECTIONS_Y; sy++) {
@@ -400,7 +452,7 @@ public final class ChunkStreamingCoordinator {
                     continue;
                 }
                 long key = SectionPosKey.packKey(cx, sy, cz);
-                if (scheduledSections.contains(key)) {
+                if (scheduledSections.contains(key) || vramEvictedSections.contains(key)) {
                     continue;
                 }
                 double score = ChunkLoadScheduler.computePriorityScore(
@@ -408,14 +460,14 @@ public final class ChunkStreamingCoordinator {
                 loadScheduler.addCandidate(key, score);
             }
             if (loadScheduler.size() >= candidateLimit) {
-                hitCandidateLimit[0] = true;
+                hitCandidateLimitFlag = true;
                 return false;
             }
             return true;
         });
 
         if (loadScheduler.size() == 0) {
-            return sawUninitializedChunk[0] || radialScanCursor != 0;
+            return sawUninitializedFlag || radialScanCursor != 0;
         }
         loadScheduler.sortByScoreAscending();
 
@@ -431,6 +483,6 @@ public final class ChunkStreamingCoordinator {
             scheduledSections.add(key);
             pipeline.scheduleSection(world, cx, sy, cz, loadScheduler.getSortedScore(i), version, false);
         }
-        return sawUninitializedChunk[0] || hitCandidateLimit[0] || radialScanCursor != 0;
+        return sawUninitializedFlag || hitCandidateLimitFlag || radialScanCursor != 0;
     }
 }

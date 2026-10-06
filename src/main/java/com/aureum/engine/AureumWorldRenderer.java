@@ -35,9 +35,6 @@ import net.minecraft.util.BlockRenderLayer;
 
 import java.util.Set;
 
-/**
- * Facade coordinating Aureum's GL 4.5 MDI chunk renderer, culling, streaming, dynamic lights, fog, and entity pass.
- */
 public final class AureumWorldRenderer {
     private static final AureumWorldRenderer INSTANCE = new AureumWorldRenderer();
     private static final long UPLOAD_BUDGET_NS = 1_500_000L;
@@ -55,6 +52,7 @@ public final class AureumWorldRenderer {
     private final LongArrayList evictedKeysScratch = new LongArrayList(256);
 
     private final float[] mvpMatrix = new float[16];
+    private final float[] lastCullMvp = new float[16];
     private final float[] cameraOffsetScratch = new float[3];
 
     private ChunkRenderBackend backend;
@@ -67,11 +65,17 @@ public final class AureumWorldRenderer {
     private float lastCullYaw = Float.NaN, lastCullPitch = Float.NaN;
     private float lastProj0 = Float.NaN, lastProj5 = Float.NaN;
     private int lastRenderDistance = -1;
+    private enum LifecycleState {
+        INACTIVE,
+        ACTIVE,
+        RELOADING_RESOURCES,
+        CIRCUIT_BREAKER_TRIPPED
+    }
+
     private boolean cullingDirty = true;
     private boolean visibleCollectionDirty = true;
     private boolean fogCapturedThisFrame = false;
-    private boolean active = false;
-    private boolean circuitBreakerTripped = false;
+    private LifecycleState lifecycleState = LifecycleState.INACTIVE;
     private boolean renderingHand = false;
     private boolean renderingParticles = false;
     private boolean samplingStaticLightOnly = false;
@@ -85,11 +89,19 @@ public final class AureumWorldRenderer {
     }
 
     public boolean isActive() {
-        return active && backend != null && meshingPipeline != null;
+        return lifecycleState == LifecycleState.ACTIVE && backend != null && meshingPipeline != null;
+    }
+
+    public boolean isHandlingRenderers() {
+        return lifecycleState == LifecycleState.ACTIVE || lifecycleState == LifecycleState.RELOADING_RESOURCES;
+    }
+
+    public boolean hasNoChunkUpdates() {
+        return meshingPipeline == null || meshingPipeline.getPendingTaskCount() == 0;
     }
 
     public boolean isCircuitBreakerTripped() {
-        return circuitBreakerTripped;
+        return lifecycleState == LifecycleState.CIRCUIT_BREAKER_TRIPPED;
     }
 
     public FogStateController getFogController() {
@@ -98,13 +110,32 @@ public final class AureumWorldRenderer {
 
     public void onWorldChanged(WorldClient newWorld) {
         shutdown();
-        circuitBreakerTripped = false;
+        if (AureumMod.getOffHeapArenaManager() != null) {
+            AureumMod.getOffHeapArenaManager().trim();
+        }
+        lifecycleState = LifecycleState.INACTIVE;
         this.activeWorld = newWorld;
         activateEngine();
     }
 
+    public void pauseMeshingForResourceReload() {
+        if (lifecycleState == LifecycleState.ACTIVE) {
+            lifecycleState = LifecycleState.RELOADING_RESOURCES;
+        }
+        if (meshingPipeline != null) {
+            meshingPipeline.close();
+            meshingPipeline = null;
+        }
+    }
+
+    public void resumeAfterResourceReload() {
+        if (lifecycleState == LifecycleState.RELOADING_RESOURCES) {
+            onReloadRenderers();
+        }
+    }
+
     public void onReloadRenderers() {
-        if (circuitBreakerTripped) {
+        if (lifecycleState == LifecycleState.CIRCUIT_BREAKER_TRIPPED) {
             return;
         }
         if (activeWorld != null) {
@@ -122,7 +153,7 @@ public final class AureumWorldRenderer {
         ProfileManager.ResolvedProfile profile = AureumMod.getResolvedProfile();
         com.aureum.config.HardwareDetector.HardwareReport hw = AureumMod.getHardwareReport();
         if (profile == null || !profile.modernBackendActive()) {
-            AureumMod.LOGGER.info("Aureum modern MDI backend not active on this GPU; keeping vanilla chunk renderer until GL33 backend.");
+            AureumMod.LOGGER.info("Aureum GL 4.3+ MDI backend not active on this GPU; keeping vanilla chunk renderer.");
             return;
         }
 
@@ -145,7 +176,7 @@ public final class AureumWorldRenderer {
             FastWeatherRenderer.getInstance().invalidate();
             this.cullingDirty = true;
             this.visibleCollectionDirty = true;
-            this.active = true;
+            this.lifecycleState = LifecycleState.ACTIVE;
             AureumMod.LOGGER.info("AureumWorldRenderer activated with {} ({} worker threads).",
                     backend.getName(), profile.meshingThreads());
         } catch (Throwable t) {
@@ -172,9 +203,6 @@ public final class AureumWorldRenderer {
     public void markLightUpdate(int x, int y, int z) {
         if (isActive() && activeWorld != null) {
             streaming.markLightUpdate(x, y, z);
-            if (backend != null) {
-                backend.markDynamicLightBlockDirty(activeWorld, x, y, z, x, y, z);
-            }
         }
     }
 
@@ -194,6 +222,12 @@ public final class AureumWorldRenderer {
             return;
         }
         streaming.onChunkLoaded(activeWorld, chunkX, chunkZ);
+        if (backend != null) {
+            var opacityGrid = backend.getOpacityVolumeGrid();
+            if (opacityGrid != null) {
+                opacityGrid.markChunkLoaded(activeWorld, chunkX, chunkZ);
+            }
+        }
         cullingDirty = true;
         visibleCollectionDirty = true;
     }
@@ -211,14 +245,20 @@ public final class AureumWorldRenderer {
         if (!isActive() || viewEntity == null || activeWorld == null) {
             return;
         }
-        FrameTimeTracker.getInstance().recordFrame();
+        this.renderingHand = false;
+        this.renderingParticles = false;
+        this.samplingStaticLightOnly = false;
         this.framePartialTicks = partialTicks;
 
         double entityX = viewEntity.lastTickPosX + (viewEntity.posX - viewEntity.lastTickPosX) * partialTicks;
         double entityY = viewEntity.lastTickPosY + (viewEntity.posY - viewEntity.lastTickPosY) * partialTicks;
         double entityZ = viewEntity.lastTickPosZ + (viewEntity.posZ - viewEntity.lastTickPosZ) * partialTicks;
-        float yaw = viewEntity.rotationYaw;
-        float pitch = viewEntity.rotationPitch;
+        float yaw = viewEntity.prevRotationYaw + (viewEntity.rotationYaw - viewEntity.prevRotationYaw) * (float) partialTicks;
+        float pitch = viewEntity.prevRotationPitch + (viewEntity.rotationPitch - viewEntity.prevRotationPitch) * (float) partialTicks;
+        if (Minecraft.getMinecraft().gameSettings.thirdPersonView == 2) {
+            yaw += 180.0f;
+            pitch = -pitch;
+        }
 
         GlMatrixCapture.captureMvp(mvpMatrix, cameraOffsetScratch);
         frustumCuller.setFromMatrix(mvpMatrix);
@@ -226,7 +266,6 @@ public final class AureumWorldRenderer {
         double camY = entityY + cameraOffsetScratch[1];
         double camZ = entityZ + cameraOffsetScratch[2];
 
-        // ModelView already includes eyeHeight and 3rd-person offset, so shader camera origin MUST be entityPos.
         lastCamera = new CameraState(
                 entityX, entityY, entityZ, yaw, pitch,
                 (int) Math.floor(entityX) >> 4, (int) Math.floor(entityY) >> 4, (int) Math.floor(entityZ) >> 4
@@ -239,6 +278,9 @@ public final class AureumWorldRenderer {
         FastParticleRenderer.getInstance().beginFrame();
         fogCapturedThisFrame = false;
         backend.prepareFrame(lastCamera);
+        if (!backend.isFrameOpen()) {
+            return;
+        }
         meshingPipeline.checkStalledWorkers(WORKER_STALL_THRESHOLD_NS);
 
         AureumConfig cfg = AureumMod.getConfig();
@@ -264,8 +306,14 @@ public final class AureumWorldRenderer {
             );
         }
 
+        com.aureum.compat.AlfheimCompat.flushWorldLighting(activeWorld, (int) Math.floor(camX), (int) Math.floor(camY), (int) Math.floor(camZ));
+
         long captureDeadline = System.nanoTime() + CAPTURE_BUDGET_NS;
         streaming.drainDirty(activeWorld, meshingPipeline, backend, captureDeadline, camX, camY, camZ);
+        if (streaming.didLastDrainRemoveSection()) {
+            visibleCollectionDirty = true;
+            cullingDirty = true;
+        }
 
         int uploaded = meshingPipeline.drainCompletedToBackend(
                 backend,
@@ -291,13 +339,22 @@ public final class AureumWorldRenderer {
         int renderDist = Minecraft.getMinecraft().gameSettings.renderDistanceChunks;
         float proj0 = GlMatrixCapture.getLastProj0();
         float proj5 = GlMatrixCapture.getLastProj5();
+        boolean mvpChanged = false;
+        for (int i = 0; i < 16; i++) {
+            if (Math.abs(mvpMatrix[i] - lastCullMvp[i]) > 1e-4f) {
+                mvpChanged = true;
+                break;
+            }
+        }
         boolean cameraChanged = Double.isNaN(lastCullX)
+                || mvpChanged
                 || Math.abs(camX - lastCullX) + Math.abs(camY - lastCullY) + Math.abs(camZ - lastCullZ) > 1e-3
                 || Math.abs(yaw - lastCullYaw) + Math.abs(pitch - lastCullPitch) > 1e-2
                 || Math.abs(proj0 - lastProj0) + Math.abs(proj5 - lastProj5) > 1e-4f
                 || renderDist != lastRenderDistance;
 
         if (cameraChanged || cullingDirty || visibleCollectionDirty) {
+            System.arraycopy(mvpMatrix, 0, lastCullMvp, 0, 16);
             backend.beginVisibleCollection();
             SmartAnimationTracker.beginVisibleCollection();
             visibleColumnMasks.clear();
@@ -334,7 +391,10 @@ public final class AureumWorldRenderer {
         }
 
         long discoveryDeadline = Math.max(captureDeadline, System.nanoTime() + 400_000L);
-        streaming.discoverRadialSections(activeWorld, meshingPipeline, lastRealCamera, renderDist, discoveryDeadline);
+        streaming.discoverRadialSections(
+                activeWorld, meshingPipeline, lastRealCamera, renderDist, discoveryDeadline,
+                backend.getVramCapacityBytes(), backend.getVramBudgetBytes()
+        );
         backend.setFrameMvp(mvpMatrix);
     }
 
@@ -353,8 +413,8 @@ public final class AureumWorldRenderer {
         Minecraft mc = Minecraft.getMinecraft();
         mc.getTextureManager().bindTexture(TextureMap.LOCATION_BLOCKS_TEXTURE);
         mc.entityRenderer.enableLightmap();
-        if (!fogCapturedThisFrame || layer == BlockRenderLayer.TRANSLUCENT) {
-            fogController.captureAndApply(activeWorld, lastRealCamera, backend);
+        if (!fogCapturedThisFrame) {
+            fogController.captureAndApply(activeWorld, lastRealCamera, backend, (float) framePartialTicks);
             fogCapturedThisFrame = true;
         }
         backend.renderPass(pass, lastCamera);
@@ -387,10 +447,16 @@ public final class AureumWorldRenderer {
 
     public void setRenderingHand(boolean renderingHand) {
         this.renderingHand = renderingHand;
+        if (!renderingHand) {
+            this.samplingStaticLightOnly = false;
+        }
     }
 
     public void setRenderingParticles(boolean renderingParticles) {
         this.renderingParticles = renderingParticles;
+        if (!renderingParticles) {
+            this.samplingStaticLightOnly = false;
+        }
     }
 
     public void setSamplingStaticLightOnly(boolean samplingStaticLightOnly) {
@@ -465,8 +531,8 @@ public final class AureumWorldRenderer {
             throw oom;
         }
         AureumMod.LOGGER.error("Aureum render failure in {} — tripping circuit breaker and falling back to vanilla renderer.", stage, t);
-        circuitBreakerTripped = true;
         shutdown();
+        lifecycleState = LifecycleState.CIRCUIT_BREAKER_TRIPPED;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && mc.renderGlobal != null && mc.world != null) {
             mc.renderGlobal.loadRenderers();
@@ -475,6 +541,10 @@ public final class AureumWorldRenderer {
 
     public int getVisibleSectionCount() {
         return backend != null ? backend.getVisibleSectionCount() : 0;
+    }
+
+    public boolean isRenderingHand() {
+        return renderingHand;
     }
 
     public String getBackendName() {
@@ -493,8 +563,19 @@ public final class AureumWorldRenderer {
         return meshingPipeline != null ? meshingPipeline.getBuiltSectionsTotal() : 0L;
     }
 
+    public void ensureFogCapturedForFrame() {
+        if (!fogCapturedThisFrame && activeWorld != null && lastRealCamera != null && backend != null) {
+            fogController.captureAndApply(activeWorld, lastRealCamera, backend, (float) framePartialTicks);
+            fogCapturedThisFrame = true;
+        }
+    }
+
     public void shutdown() {
-        active = false;
+        lifecycleState = LifecycleState.INACTIVE;
+        if (meshingPipeline != null) {
+            meshingPipeline.close();
+            meshingPipeline = null;
+        }
         entityPassRenderer.reset();
         renderingHand = false;
         renderingParticles = false;
@@ -511,10 +592,6 @@ public final class AureumWorldRenderer {
         FastWeatherRenderer.getInstance().invalidate();
         FastParticleRenderer.getInstance().destroy();
         SmartAnimationTracker.reset();
-        if (meshingPipeline != null) {
-            meshingPipeline.close();
-            meshingPipeline = null;
-        }
         if (backend != null) {
             backend.destroy();
             backend = null;

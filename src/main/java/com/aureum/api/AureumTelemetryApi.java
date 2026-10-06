@@ -6,9 +6,6 @@ import com.aureum.config.ProfileManager;
 import com.aureum.engine.AureumWorldRenderer;
 import com.aureum.engine.backend.ChunkRenderBackend;
 
-/**
- * Stable telemetry API for external profilers (e.g. XProfiler) without fragile reflection.
- */
 public final class AureumTelemetryApi {
     public record TelemetrySnapshot(
             boolean active,

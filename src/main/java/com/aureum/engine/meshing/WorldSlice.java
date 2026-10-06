@@ -1,13 +1,23 @@
 package com.aureum.engine.meshing;
 
-import com.aureum.compat.AlfheimCompat;
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import com.aureum.engine.EngineConstants;
+import com.aureum.engine.pipeline.CompatibilityFallback;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import net.minecraft.block.Block;
 import net.minecraft.block.state.IBlockState;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.BlockRendererDispatcher;
+import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.renderer.block.model.IBakedModel;
+import net.minecraft.client.renderer.color.BlockColors;
 import net.minecraft.init.Biomes;
 import net.minecraft.init.Blocks;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.BlockRenderLayer;
+import net.minecraft.util.EnumBlockRenderType;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.IBlockAccess;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldType;
@@ -16,23 +26,48 @@ import net.minecraft.world.chunk.BlockStateContainer;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
+import net.minecraftforge.client.ForgeHooksClient;
 
 import javax.annotation.Nullable;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class WorldSlice implements IBlockAccess {
     public static final int SIDE = 18;
     public static final int AREA = SIDE * SIDE;
     public static final int VOLUME = SIDE * SIDE * SIDE;
+    private static final EnumFacing[] FACINGS = EnumFacing.values();
+    private static final BlockRenderLayer[] LAYERS = BlockRenderLayer.values();
+
+    public record PreCapturedBlock(
+            IBlockState actualState,
+            boolean ambientOcclusion,
+            int layerMask,
+            List<BakedQuad>[][] faceQuadsByLayer,
+            List<BakedQuad>[] generalQuadsByLayer,
+            it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap[] tintColorsByLayer
+    ) {
+        public int resolveTint(int layerIdx, int tintIndex) {
+            if (tintIndex < 0 || tintColorsByLayer == null || layerIdx < 0 || layerIdx >= tintColorsByLayer.length) {
+                return 0xFFFFFF;
+            }
+            var map = tintColorsByLayer[layerIdx];
+            if (map == null || !map.containsKey(tintIndex)) {
+                return 0xFFFFFF;
+            }
+            return map.get(tintIndex);
+        }
+    }
 
     private final IBlockState[] blockStates = new IBlockState[VOLUME];
     private final byte[] blockLight = new byte[VOLUME];
     private final byte[] skyLight = new byte[VOLUME];
     private final boolean[] tileEntityFlags = new boolean[VOLUME];
     private final Biome[] biomes = new Biome[AREA];
-    private final Long2ObjectOpenHashMap<TileEntity> tileEntities = new Long2ObjectOpenHashMap<>(32);
-    private final BlockPos.MutableBlockPos captureTePos = new BlockPos.MutableBlockPos();
+    private final Int2ObjectOpenHashMap<PreCapturedBlock> preCapturedBlocks = new Int2ObjectOpenHashMap<>(16);
+    private final BlockPos.MutableBlockPos capturePos = new BlockPos.MutableBlockPos();
     private final Chunk[] neighborChunks = new Chunk[9];
     private final ExtendedBlockStorage[] neighborEbs = new ExtendedBlockStorage[27];
     private final byte[][] neighborBlData = new byte[27][];
@@ -48,6 +83,10 @@ public final class WorldSlice implements IBlockAccess {
     private byte defaultSky = 15;
     private boolean empty;
 
+    public static boolean inBounds(int lx, int ly, int lz) {
+        return lx >= -1 && lx <= 16 && ly >= -1 && ly <= 16 && lz >= -1 && lz <= 16;
+    }
+
     public static int index(int localX, int localY, int localZ) {
         return (localY + 1) * AREA + (localZ + 1) * SIDE + (localX + 1);
     }
@@ -57,6 +96,10 @@ public final class WorldSlice implements IBlockAccess {
     }
 
     public void capture(World world, int chunkX, int sectionY, int chunkZ) {
+        capture(world, chunkX, sectionY, chunkZ, null);
+    }
+
+    public void capture(World world, int chunkX, int sectionY, int chunkZ, CompatibilityFallback fallback) {
         this.chunkX = chunkX;
         this.sectionY = sectionY;
         this.chunkZ = chunkZ;
@@ -71,7 +114,7 @@ public final class WorldSlice implements IBlockAccess {
             return;
         }
 
-        ExtendedBlockStorage centerStorage = (sectionY >= 0 && sectionY < 16)
+        ExtendedBlockStorage centerStorage = (sectionY >= 0 && sectionY < EngineConstants.WORLD_SECTIONS_Y)
                 ? center.getBlockStorageArray()[sectionY]
                 : null;
         if (centerStorage == null || centerStorage.isEmpty()) {
@@ -79,8 +122,7 @@ public final class WorldSlice implements IBlockAccess {
             return;
         }
         this.empty = false;
-        this.tileEntities.clear();
-        AlfheimCompat.flushWorldLighting(world, baseX, baseY, baseZ);
+        this.preCapturedBlocks.clear();
 
         IBlockState air = Blocks.AIR.getDefaultState();
         boolean hasSky = world.provider.hasSkyLight();
@@ -96,10 +138,9 @@ public final class WorldSlice implements IBlockAccess {
             }
         }
 
-        // Pre-cache all 27 (3x3x3) neighbor section storages and raw NibbleArray backing bytes once.
         for (int dy = -1; dy <= 1; dy++) {
             int sy = sectionY + dy;
-            boolean validSy = sy >= 0 && sy < 16;
+            boolean validSy = sy >= 0 && sy < EngineConstants.WORLD_SECTIONS_Y;
             int yOff = (dy + 1) * 9;
             for (int cIdx = 0; cIdx < 9; cIdx++) {
                 int sIdx = yOff + cIdx;
@@ -141,11 +182,14 @@ public final class WorldSlice implements IBlockAccess {
         }
 
         BlockStateContainer centerData = centerStorage.getData();
-        byte[] centerBlRaw = neighborBlData[13]; // (dy=0, dz=0, dx=0) -> 9 + 4 = 13
+        byte[] centerBlRaw = neighborBlData[13];
         byte[] centerSlRaw = neighborSlData[13];
         NibbleArray centerBlFallback = centerBlRaw == null ? centerStorage.getBlockLight() : null;
         NibbleArray centerSlFallback = (hasSky && centerSlRaw == null) ? centerStorage.getSkyLight() : null;
-        BlockPos.MutableBlockPos tePos = this.captureTePos;
+        Minecraft mc = Minecraft.getMinecraft();
+        BlockRendererDispatcher dispatcher = mc != null ? mc.getBlockRendererDispatcher() : null;
+        BlockColors blockColors = mc != null ? mc.getBlockColors() : null;
+        BlockPos.MutableBlockPos pos = this.capturePos;
 
         for (int ly = 0; ly < 16; ly++) {
             int yBase = (ly + 1) * AREA;
@@ -157,13 +201,16 @@ public final class WorldSlice implements IBlockAccess {
                     int idx = zBase + (lx + 1);
                     IBlockState state = centerData.get(lx, ly, lz);
                     blockStates[idx] = state;
-                    boolean hasTe = state.getBlock() != Blocks.AIR && state.getBlock().hasTileEntity(state);
+                    Block block = state.getBlock();
+                    boolean hasTe = block != Blocks.AIR && block.hasTileEntity(state);
                     tileEntityFlags[idx] = hasTe;
-                    if (hasTe) {
-                        tePos.setPos(baseX + lx, baseY + ly, baseZ + lz);
-                        TileEntity te = center.getTileEntity(tePos, Chunk.EnumCreateEntityType.CHECK);
-                        if (te != null) {
-                            tileEntities.put(tePos.toLong(), te);
+                    boolean needsMainThread = hasTe || (fallback != null && fallback.requiresMainThreadCapture(block));
+                    if (needsMainThread && dispatcher != null && block != Blocks.AIR) {
+                        pos.setPos(baseX + lx, baseY + ly, baseZ + lz);
+                        PreCapturedBlock captured = preCaptureBlockOnClientThread(world, dispatcher, blockColors, state, pos);
+                        if (captured != null) {
+                            blockStates[idx] = captured.actualState();
+                            preCapturedBlocks.put(idx, captured);
                         }
                     }
                     int nibIdx = yzNib | lx;
@@ -184,7 +231,7 @@ public final class WorldSlice implements IBlockAccess {
         for (int ly = -1; ly <= 16; ly++) {
             int wy = baseY + ly;
             boolean yBorder = (ly == -1 || ly == 16);
-            boolean validY = (wy >= 0 && wy < 256);
+            boolean validY = (wy >= 0 && wy < EngineConstants.WORLD_SECTIONS_Y * 16);
             int syIdx = (ly < 0 ? 0 : (ly >= 16 ? 2 : 1)) * 9;
             int inY = wy & 15;
             int inYNib = inY << 8;
@@ -259,6 +306,112 @@ public final class WorldSlice implements IBlockAccess {
         }
     }
 
+    @SuppressWarnings("unchecked")
+    private static PreCapturedBlock preCaptureBlockOnClientThread(
+            World world,
+            BlockRendererDispatcher dispatcher,
+            BlockColors blockColors,
+            IBlockState rawState,
+            BlockPos pos
+    ) {
+        try {
+            IBlockState actualState = rawState.getActualState(world, pos);
+            EnumBlockRenderType renderType = actualState.getRenderType();
+            if (renderType != EnumBlockRenderType.MODEL) {
+                return null;
+            }
+            Block block = actualState.getBlock();
+            int layerMask = 0;
+            for (int li = 0; li < LAYERS.length; li++) {
+                if (block.canRenderInLayer(actualState, LAYERS[li])) {
+                    layerMask |= (1 << li);
+                }
+            }
+            if (layerMask == 0) {
+                return null;
+            }
+            IBakedModel model = dispatcher.getModelForState(actualState);
+            boolean ao = model.isAmbientOcclusion(actualState);
+            long rand = MathHelper.getPositionRandom(pos);
+
+            List<BakedQuad>[][] faceQuads = new List[LAYERS.length][FACINGS.length];
+            List<BakedQuad>[] genQuads = new List[LAYERS.length];
+            it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap[] tints = new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap[LAYERS.length];
+            Biome biome = world.getBiome(pos);
+
+            for (int li = 0; li < LAYERS.length; li++) {
+                if ((layerMask & (1 << li)) == 0) {
+                    continue;
+                }
+                ForgeHooksClient.setRenderLayer(LAYERS[li]);
+                try {
+                    IBlockState extState = block.getExtendedState(actualState, world, pos);
+                    it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap layerTints = null;
+                    for (int fi = 0; fi < FACINGS.length; fi++) {
+                        List<BakedQuad> q = model.getQuads(extState, FACINGS[fi], rand);
+                        if (q != null && !q.isEmpty()) {
+                            List<BakedQuad> copy = List.copyOf(q);
+                            faceQuads[li][fi] = copy;
+                            layerTints = captureQuadTints(layerTints, copy, world, blockColors, extState, biome, pos);
+                        }
+                    }
+                    List<BakedQuad> gq = model.getQuads(extState, null, rand);
+                    if (gq != null && !gq.isEmpty()) {
+                        List<BakedQuad> copy = List.copyOf(gq);
+                        genQuads[li] = copy;
+                        layerTints = captureQuadTints(layerTints, copy, world, blockColors, extState, biome, pos);
+                    }
+                    tints[li] = layerTints;
+                } finally {
+                    ForgeHooksClient.setRenderLayer(null);
+                }
+            }
+            return new PreCapturedBlock(actualState, ao, layerMask, faceQuads, genQuads, tints);
+        } catch (RuntimeException | LinkageError ignored) {
+            return null;
+        }
+    }
+
+    private static it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap captureQuadTints(
+            it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap map,
+            List<BakedQuad> quads,
+            World world,
+            BlockColors blockColors,
+            IBlockState extState,
+            Biome biome,
+            BlockPos pos
+    ) {
+        for (int i = 0, n = quads.size(); i < n; i++) {
+            BakedQuad quad = quads.get(i);
+            if (!quad.hasTintIndex()) {
+                continue;
+            }
+            int ti = quad.getTintIndex();
+            if (map != null && map.containsKey(ti)) {
+                continue;
+            }
+            if (map == null) {
+                map = new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap(4);
+            }
+            int custom = com.aureum.features.colormaps.CustomColormapManager.getInstance()
+                    .resolveBlockColor(extState, biome, pos.getY());
+            if (custom >= 0) {
+                map.put(ti, custom & 0xFFFFFF);
+            } else if (blockColors != null) {
+                int c = blockColors.colorMultiplier(extState, world, pos, ti);
+                map.put(ti, c == -1 ? 0xFFFFFF : (c & 0xFFFFFF));
+            } else {
+                map.put(ti, 0xFFFFFF);
+            }
+        }
+        return map;
+    }
+
+    @Nullable
+    public PreCapturedBlock getPreCapturedBlock(int sliceIdx) {
+        return preCapturedBlocks.isEmpty() ? null : preCapturedBlocks.get(sliceIdx);
+    }
+
     private static byte readNibble(byte[] data, int index) {
         int b = data[index >>> 1] & 0xFF;
         return (byte) ((index & 1) == 0 ? (b & 0xF) : (b >>> 4));
@@ -268,33 +421,41 @@ public final class WorldSlice implements IBlockAccess {
         return blockStates[idx];
     }
 
+    public Biome getBiomeRaw(int biomeIdx) {
+        return biomes[biomeIdx];
+    }
+
+    public void setBlockStateForTest(int lx, int ly, int lz, IBlockState state) {
+        blockStates[index(lx, ly, lz)] = state;
+    }
+
     public boolean hasTileEntityRaw(int idx) {
         return tileEntityFlags[idx];
     }
 
     public IBlockState getBlockState(int localX, int localY, int localZ) {
-        if (localX < -1 || localX > 16 || localY < -1 || localY > 16 || localZ < -1 || localZ > 16) {
+        if (!inBounds(localX, localY, localZ)) {
             return Blocks.AIR.getDefaultState();
         }
         return blockStates[index(localX, localY, localZ)];
     }
 
     public int getBlockLight(int localX, int localY, int localZ) {
-        if (localX < -1 || localX > 16 || localY < -1 || localY > 16 || localZ < -1 || localZ > 16) {
+        if (!inBounds(localX, localY, localZ)) {
             return 0;
         }
         return blockLight[index(localX, localY, localZ)] & 0xF;
     }
 
     public int getSkyLight(int localX, int localY, int localZ) {
-        if (localX < -1 || localX > 16 || localY < -1 || localY > 16 || localZ < -1 || localZ > 16) {
+        if (!inBounds(localX, localY, localZ)) {
             return defaultSky & 0xF;
         }
         return skyLight[index(localX, localY, localZ)] & 0xF;
     }
 
     public boolean hasTileEntity(int localX, int localY, int localZ) {
-        if (localX < -1 || localX > 16 || localY < -1 || localY > 16 || localZ < -1 || localZ > 16) {
+        if (!inBounds(localX, localY, localZ)) {
             return false;
         }
         return tileEntityFlags[index(localX, localY, localZ)];
@@ -319,7 +480,7 @@ public final class WorldSlice implements IBlockAccess {
     @Nullable
     @Override
     public TileEntity getTileEntity(BlockPos pos) {
-        return pos != null ? tileEntities.get(pos.toLong()) : null;
+        return null;
     }
 
     @Override
@@ -365,23 +526,25 @@ public final class WorldSlice implements IBlockAccess {
         int lx = pos.getX() - baseX;
         int ly = pos.getY() - baseY;
         int lz = pos.getZ() - baseZ;
-        if (lx < -1 || lx > 16 || ly < -1 || ly > 16 || lz < -1 || lz > 16) {
+        if (!inBounds(lx, ly, lz)) {
             return _default;
         }
         return getBlockState(lx, ly, lz).isSideSolid(this, pos, side);
     }
 
     public void clearReferences() {
-        this.tileEntities.clear();
+        this.preCapturedBlocks.clear();
         Arrays.fill(this.neighborChunks, null);
         Arrays.fill(this.neighborEbs, null);
         Arrays.fill(this.neighborBlData, null);
         Arrays.fill(this.neighborSlData, null);
         Arrays.fill(this.blockStates, null);
+        Arrays.fill(this.biomes, null);
     }
 
     public static final class Pool {
         private final ConcurrentLinkedDeque<WorldSlice> pool = new ConcurrentLinkedDeque<>();
+        private final AtomicInteger size = new AtomicInteger(0);
         private final int maxPooled;
 
         public Pool(int maxPooled) {
@@ -390,14 +553,20 @@ public final class WorldSlice implements IBlockAccess {
 
         public WorldSlice acquire() {
             WorldSlice slice = pool.pollFirst();
-            return slice != null ? slice : new WorldSlice();
+            if (slice != null) {
+                size.decrementAndGet();
+                return slice;
+            }
+            return new WorldSlice();
         }
 
         public void release(WorldSlice slice) {
             if (slice != null) {
                 slice.clearReferences();
-                if (pool.size() < maxPooled) {
+                if (size.incrementAndGet() <= maxPooled) {
                     pool.offerFirst(slice);
+                } else {
+                    size.decrementAndGet();
                 }
             }
         }

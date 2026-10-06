@@ -11,6 +11,7 @@ import net.minecraft.client.renderer.texture.TextureMap;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.BlockPos;
+import net.minecraftforge.fluids.BlockFluidBase;
 import net.minecraftforge.fluids.Fluid;
 import net.minecraftforge.fluids.IFluidBlock;
 
@@ -21,16 +22,16 @@ public final class FluidMesher {
             EnumFacing.NORTH, EnumFacing.SOUTH, EnumFacing.WEST, EnumFacing.EAST
     };
     private static final ConcurrentHashMap<Fluid, TextureAtlasSprite[]> FLUID_SPRITE_CACHE = new ConcurrentHashMap<>(32);
-    private static volatile TextureMap cachedAtlas;
+    private static final ThreadLocal<BlockPos.MutableBlockPos> SCRATCH_POS = ThreadLocal.withInitial(BlockPos.MutableBlockPos::new);
 
     private FluidMesher() {
     }
 
+    public static void clearSpriteCache() {
+        FLUID_SPRITE_CACHE.clear();
+    }
+
     private static TextureAtlasSprite[] resolveModFluidSprites(TextureMap atlas, Fluid fluid, boolean isLava) {
-        if (cachedAtlas != atlas) {
-            FLUID_SPRITE_CACHE.clear();
-            cachedAtlas = atlas;
-        }
         return FLUID_SPRITE_CACHE.computeIfAbsent(fluid, f -> {
             ResourceLocation stillLoc = f.getStill();
             ResourceLocation flowLoc = f.getFlowing();
@@ -53,10 +54,23 @@ public final class FluidMesher {
             int tintRgb,
             QuadEncoder encoder
     ) {
+        boolean renderUp = state.shouldSideBeRendered(slice, worldPos, EnumFacing.UP);
+        boolean renderDown = state.shouldSideBeRendered(slice, worldPos, EnumFacing.DOWN);
+        int sideMask = 0;
+        for (int i = 0; i < HORIZONTAL.length; i++) {
+            if (state.shouldSideBeRendered(slice, worldPos, HORIZONTAL[i])) {
+                sideMask |= (1 << i);
+            }
+        }
+        if (!renderUp && !renderDown && sideMask == 0) {
+            return;
+        }
+
         Material mat = state.getMaterial();
         Block block = state.getBlock();
         boolean isLava = (mat == Material.LAVA);
         boolean isVanillaLiquid = block instanceof BlockLiquid;
+        boolean isGaseous = (block instanceof IFluidBlock fb && fb.getFluid() != null && fb.getFluid().getDensity() < 0);
 
         TextureMap atlas = Minecraft.getMinecraft().getTextureMapBlocks();
         TextureAtlasSprite stillSprite;
@@ -83,22 +97,26 @@ public final class FluidMesher {
         encoder.recordSprite(stillSprite);
         encoder.recordSprite(flowSprite);
 
-        boolean renderUp = state.shouldSideBeRendered(slice, worldPos, EnumFacing.UP);
-        boolean renderDown = state.shouldSideBeRendered(slice, worldPos, EnumFacing.DOWN);
-
-        float h00 = getFluidHeight(slice, lx, ly, lz, mat, block);
-        float h01 = getFluidHeight(slice, lx, ly, lz + 1, mat, block);
-        float h11 = getFluidHeight(slice, lx + 1, ly, lz + 1, mat, block);
-        float h10 = getFluidHeight(slice, lx + 1, ly, lz, mat, block);
+        float h00 = getFluidHeight(slice, lx, ly, lz, mat, block, isGaseous);
+        float h01 = getFluidHeight(slice, lx, ly, lz + 1, mat, block, isGaseous);
+        float h11 = getFluidHeight(slice, lx + 1, ly, lz + 1, mat, block, isGaseous);
+        float h10 = getFluidHeight(slice, lx + 1, ly, lz, mat, block, isGaseous);
 
         int bl = Math.max(emitLuminosity * 17, slice.getBlockLight(lx, ly, lz) * 17);
         int sl = slice.getSkyLight(lx, ly, lz) * 17;
         int color = packTintRgb(effectiveTint, 1.0f);
+        boolean doubleSided = pass == RenderPassType.TRANSLUCENT;
 
         if (renderUp) {
-            float flowAngle = isVanillaLiquid
-                    ? BlockLiquid.getSlopeAngle(slice, worldPos, mat, state)
-                    : -1000.0f;
+            float flowAngle = -1000.0f;
+            if (isVanillaLiquid) {
+                flowAngle = BlockLiquid.getSlopeAngle(slice, worldPos, mat, state);
+            } else if (block instanceof BlockFluidBase fluidBase) {
+                net.minecraft.util.math.Vec3d flow = fluidBase.getFlowVector(slice, worldPos);
+                if (flow.x != 0.0 || flow.z != 0.0) {
+                    flowAngle = (float) Math.atan2(flow.z, flow.x) - ((float) Math.PI / 2.0f);
+                }
+            }
             TextureAtlasSprite topSprite = flowAngle < -900.0f ? stillSprite : flowSprite;
             float u0, v0, u1, v1, u2, v2, u3, v3;
             if (flowAngle < -900.0f) {
@@ -125,15 +143,16 @@ public final class FluidMesher {
             int nfUp = VertexFormat20B.packNormalAndFlags(0f, 1f, 0f, true);
             int topBl = Math.max(bl, slice.getBlockLight(lx, ly + 1, lz) * 17);
             int topSl = Math.max(sl, slice.getSkyLight(lx, ly + 1, lz) * 17);
+            FacingBucket topBucket = doubleSided ? FacingBucket.UNASSIGNED : FacingBucket.UP;
 
-            encoder.emitRawQuad(pass, FacingBucket.UNASSIGNED,
+            encoder.emitRawQuad(pass, topBucket,
                     lx, ly + h00 - 0.001f, lz, u0, v0,
                     lx, ly + h01 - 0.001f, lz + 1, u1, v1,
                     lx + 1, ly + h11 - 0.001f, lz + 1, u2, v2,
                     lx + 1, ly + h10 - 0.001f, lz, u3, v3,
                     color, topBl, topSl, nfUp);
 
-            if (!isLava) {
+            if (doubleSided) {
                 int nfDown = VertexFormat20B.packNormalAndFlags(0f, -1f, 0f, true);
                 int underColor = packTintRgb(effectiveTint, 0.8f);
                 encoder.emitRawQuad(pass, FacingBucket.UNASSIGNED,
@@ -152,19 +171,22 @@ public final class FluidMesher {
             float v1 = stillSprite.getMaxV();
             int nf = VertexFormat20B.packNormalAndFlags(0f, -1f, 0f, true);
             int downColor = packTintRgb(effectiveTint, 0.5f);
+            int downBl = Math.max(emitLuminosity * 17, Math.max(bl, slice.getBlockLight(lx, ly - 1, lz) * 17));
+            int downSl = Math.max(sl, slice.getSkyLight(lx, ly - 1, lz) * 17);
 
             encoder.emitRawQuad(pass, FacingBucket.DOWN,
                     lx, ly, lz, u0, v0,
                     lx + 1, ly, lz, u1, v0,
                     lx + 1, ly, lz + 1, u1, v1,
                     lx, ly, lz + 1, u0, v1,
-                    downColor, bl, sl, nf);
+                    downColor, downBl, downSl, nf);
         }
 
-        for (EnumFacing side : HORIZONTAL) {
-            if (!state.shouldSideBeRendered(slice, worldPos, side)) {
+        for (int i = 0; i < HORIZONTAL.length; i++) {
+            if ((sideMask & (1 << i)) == 0) {
                 continue;
             }
+            EnumFacing side = HORIZONTAL[i];
             float x1, z1, x2, z2, yTop1, yTop2;
             float shade;
             switch (side) {
@@ -201,16 +223,30 @@ public final class FluidMesher {
             int sideColor = packTintRgb(effectiveTint, shade);
             int nf = VertexFormat20B.packNormalAndFlags(side.getXOffset(), 0f, side.getZOffset(), true);
 
-            encoder.emitRawQuad(pass, FacingBucket.UNASSIGNED,
+            FacingBucket sideBucket = doubleSided ? FacingBucket.UNASSIGNED : QuadEncoder.toBucket(side);
+            encoder.emitRawQuad(pass, sideBucket,
                     x1, ly + yTop1, z1, u0, v1,
                     x1, ly, z1, u0, vBot,
                     x2, ly, z2, u1, vBot,
                     x2, ly + yTop2, z2, u1, v2,
                     sideColor, sideBl, sideSl, nf);
+
+            if (doubleSided) {
+                int nfBack = VertexFormat20B.packNormalAndFlags(-side.getXOffset(), 0f, -side.getZOffset(), true);
+                encoder.emitRawQuad(pass, FacingBucket.UNASSIGNED,
+                        x2, ly + yTop2, z2, u1, v2,
+                        x2, ly, z2, u1, vBot,
+                        x1, ly, z1, u0, vBot,
+                        x1, ly + yTop1, z1, u0, v1,
+                        sideColor, sideBl, sideSl, nfBack);
+            }
         }
     }
 
-    private static float getFluidHeight(WorldSlice slice, int lx, int ly, int lz, Material mat, Block selfBlock) {
+    private static float getFluidHeight(WorldSlice slice, int lx, int ly, int lz, Material mat, Block selfBlock, boolean isGaseous) {
+        if (isGaseous) {
+            return 1.0f;
+        }
         int count = 0;
         float sum = 0.0f;
         for (int dx = 0; dx < 2; dx++) {
@@ -223,14 +259,33 @@ public final class FluidMesher {
                 }
                 IBlockState cur = slice.getBlockState(nx, ly, nz);
                 if (isSameFluid(cur, mat, selfBlock)) {
-                    int level = cur.getProperties().containsKey(BlockLiquid.LEVEL)
-                            ? cur.getValue(BlockLiquid.LEVEL)
-                            : 0;
-                    if (level >= 8 || level == 0) {
-                        sum += BlockLiquid.getLiquidHeightPercent(level) * 10.0f;
-                        count += 10;
+                    float emptyFrac;
+                    if (cur.getBlock() instanceof BlockFluidBase fluidBase) {
+                        int level = cur.getProperties().containsKey(BlockFluidBase.LEVEL)
+                                ? cur.getValue(BlockFluidBase.LEVEL)
+                                : 0;
+                        BlockPos.MutableBlockPos mpos = SCRATCH_POS.get();
+                        mpos.setPos(
+                                (slice.getChunkX() << 4) + nx,
+                                (slice.getSectionY() << 4) + ly,
+                                (slice.getChunkZ() << 4) + nz);
+                        float filled = fluidBase.getQuantaPercentage(slice, mpos);
+                        emptyFrac = Math.max(0.0f, Math.min(1.0f, 1.0f - filled));
+                        if (level == 0) {
+                            sum += emptyFrac * 10.0f;
+                            count += 10;
+                        }
+                    } else {
+                        int level = cur.getProperties().containsKey(BlockLiquid.LEVEL)
+                                ? cur.getValue(BlockLiquid.LEVEL)
+                                : 0;
+                        emptyFrac = BlockLiquid.getLiquidHeightPercent(level);
+                        if (level >= 8 || level == 0) {
+                            sum += emptyFrac * 10.0f;
+                            count += 10;
+                        }
                     }
-                    sum += BlockLiquid.getLiquidHeightPercent(level);
+                    sum += emptyFrac;
                     count++;
                 } else if (!cur.getMaterial().isSolid()) {
                     sum += 1.0f;
