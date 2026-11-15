@@ -8,7 +8,15 @@ import com.aureum.config.ProfileManager;
 import com.aureum.core.memory.OffHeapArenaManager;
 import com.aureum.debug.AureumF3Overlay;
 import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.features.colormaps.CustomColormapManager;
+import com.aureum.features.ctm.CtmModpackConfig;
+import com.aureum.features.ctm.CtmRegistry;
+import com.aureum.features.customsky.CustomSkyRenderer;
+import com.aureum.features.entitymodels.cem.CemRegistry;
+import com.aureum.features.entitymodels.random.RandomEntitiesManager;
 import com.aureum.features.zoom.ZoomController;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.resources.IReloadableResourceManager;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.common.Loader;
 import net.minecraftforge.fml.common.Mod;
@@ -25,7 +33,8 @@ import java.nio.file.Path;
         name = AureumMod.MOD_NAME,
         version = AureumMod.VERSION,
         clientSideOnly = true,
-        acceptableRemoteVersions = "*"
+        acceptableRemoteVersions = "*",
+        dependencies = "after:x4ui"
 )
 public final class AureumMod {
     public static final String MOD_ID = "@{MOD_ID}";
@@ -41,17 +50,18 @@ public final class AureumMod {
 
     @Mod.EventHandler
     public void onPreInit(FMLPreInitializationEvent event) {
+        if (!IncompatibleModRegistry.hasConflicts()) {
+            IncompatibleModRegistry.scanAndRecordConflicts();
+        }
         if (IncompatibleModRegistry.hasConflicts()) {
             throw new IncompatibleModException(IncompatibleModRegistry.getDetectedConflicts());
         }
         configPath = event.getModConfigurationDirectory().toPath().resolve("aureum.cfg");
         config = AureumConfig.loadOrCreate(configPath);
+        CtmModpackConfig.loadOrCreate(event.getModConfigurationDirectory().toPath().resolve("aureum_ctm.cfg"));
+        MinecraftForge.EVENT_BUS.register(CtmRegistry.getInstance());
         offHeapArenaManager = new OffHeapArenaManager();
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            if (offHeapArenaManager != null) {
-                offHeapArenaManager.close();
-            }
-        }, "Aureum-Shutdown"));
+        Runtime.getRuntime().addShutdownHook(new Thread(AureumMod::closeOffHeapArenaManager, "Aureum-Shutdown"));
         LOGGER.info("Aureum pre-initialized. Config loaded from {}", configPath);
     }
 
@@ -63,6 +73,14 @@ public final class AureumMod {
         ZoomController.registerKeybind();
         MinecraftForge.EVENT_BUS.register(ZoomController.getInstance());
         MinecraftForge.EVENT_BUS.register(new AureumF3Overlay());
+        if (Minecraft.getMinecraft().getResourceManager() instanceof IReloadableResourceManager rrm) {
+            rrm.registerReloadListener(rm -> com.aureum.core.ResourcePackScanner.invalidateCache());
+            rrm.registerReloadListener(com.aureum.engine.pipeline.FastCloudRenderer.getInstance());
+            rrm.registerReloadListener(CustomSkyRenderer.getInstance());
+            rrm.registerReloadListener(CustomColormapManager.getInstance());
+            rrm.registerReloadListener(RandomEntitiesManager.getInstance());
+            rrm.registerReloadListener(CemRegistry.getInstance());
+        }
         if (Loader.isModLoaded("x4ui")) {
             HudBridge.register();
         }
@@ -79,6 +97,7 @@ public final class AureumMod {
         if (hardwareReport == null) {
             inspectHardwareOnRenderThread();
         }
+        CemRegistry.getInstance().ensureApplied();
     }
 
     public static void inspectHardwareOnRenderThread() {
@@ -137,5 +156,11 @@ public final class AureumMod {
 
     public static OffHeapArenaManager getOffHeapArenaManager() {
         return offHeapArenaManager;
+    }
+
+    public static void closeOffHeapArenaManager() {
+        if (offHeapArenaManager != null) {
+            offHeapArenaManager.close();
+        }
     }
 }

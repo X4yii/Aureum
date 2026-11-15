@@ -2,6 +2,9 @@ package com.aureum.mixin.client;
 
 import com.aureum.engine.AureumWorldRenderer;
 import com.aureum.engine.pipeline.FastCloudRenderer;
+import com.aureum.features.customsky.CustomSkyRenderer;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.DestroyBlockProgress;
 import net.minecraft.client.renderer.RenderGlobal;
@@ -51,6 +54,9 @@ public abstract class MixinRenderGlobal {
     @Shadow(remap = false, aliases = {"field_174995_M"})
     private ChunkRenderDispatcher renderDispatcher;
 
+    @Shadow(remap = false, aliases = {"field_72739_F"})
+    private int renderDistanceChunks;
+
     @Unique
     private boolean aureum$inSetWorld = false;
 
@@ -82,9 +88,10 @@ public abstract class MixinRenderGlobal {
 
     @Inject(method = "loadRenderers", at = @At("HEAD"), cancellable = true)
     private void aureum$beforeLoadRenderers(CallbackInfo ci) {
-        if (!aureum$inSetWorld && AureumWorldRenderer.getInstance().isActive()) {
+        if (!aureum$inSetWorld && AureumWorldRenderer.getInstance().isHandlingRenderers()) {
             net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
             if (mc != null && mc.gameSettings != null) {
+                this.renderDistanceChunks = mc.gameSettings.renderDistanceChunks;
                 net.minecraft.init.Blocks.LEAVES.setGraphicsLevel(mc.gameSettings.fancyGraphics);
                 net.minecraft.init.Blocks.LEAVES2.setGraphicsLevel(mc.gameSettings.fancyGraphics);
             }
@@ -192,11 +199,38 @@ public abstract class MixinRenderGlobal {
         }
     }
 
+    @Inject(
+            method = "renderSky(FI)V",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/renderer/texture/TextureManager;bindTexture(Lnet/minecraft/util/ResourceLocation;)V",
+                    ordinal = 0
+            ),
+            require = 0
+    )
+    private void aureum$renderCustomSkyOverworld(float partialTicks, int pass, CallbackInfo ci) {
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+        if (mc != null && mc.world != null) {
+            CustomSkyRenderer.getInstance().render(mc.world, partialTicks);
+        }
+    }
+
+    @Inject(method = "renderSkyEnd", at = @At("RETURN"), require = 0)
+    private void aureum$renderCustomSkyEnd(CallbackInfo ci) {
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+        if (mc != null && mc.world != null) {
+            CustomSkyRenderer.getInstance().render(mc.world, mc.getRenderPartialTicks());
+        }
+    }
+
     @Inject(method = "notifyLightSet", at = @At("TAIL"))
     private void aureum$onNotifyLightSet(BlockPos pos, CallbackInfo ci) {
         AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
         if (renderer.isActive() && pos != null) {
             renderer.markLightUpdate(pos.getX(), pos.getY(), pos.getZ());
+            if (setLightUpdates != null) {
+                setLightUpdates.remove(pos);
+            }
         }
     }
 
@@ -219,16 +253,25 @@ public abstract class MixinRenderGlobal {
 
     @Inject(method = "hasNoChunkUpdates", at = @At("HEAD"), cancellable = true)
     private void aureum$onHasNoChunkUpdates(CallbackInfoReturnable<Boolean> cir) {
-        if (AureumWorldRenderer.getInstance().isActive()) {
-            cir.setReturnValue(true);
+        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        if (renderer.isActive()) {
+            cir.setReturnValue(renderer.hasNoChunkUpdates());
         }
     }
 
-    @Inject(method = "updateClouds", at = @At("HEAD"), cancellable = true)
-    private void aureum$onUpdateClouds(CallbackInfo ci) {
-        if (AureumWorldRenderer.getInstance().isActive() && renderDispatcher == null) {
-            ci.cancel();
+    @WrapOperation(
+            method = "updateClouds",
+            require = 0,
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/renderer/chunk/ChunkRenderDispatcher;hasNoFreeRenderBuilders()Z"
+            )
+    )
+    private boolean aureum$guardUpdateCloudsDispatcher(ChunkRenderDispatcher dispatcher, Operation<Boolean> original) {
+        if (dispatcher == null) {
+            return true;
         }
+        return original.call(dispatcher);
     }
 
     @Inject(method = "markBlocksForUpdate", at = @At("HEAD"), cancellable = true)

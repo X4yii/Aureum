@@ -14,6 +14,13 @@ public final class AureumMixinConnector implements IMixinConnector {
 
     @Override
     public void connect() {
+        try {
+            if (net.minecraftforge.fml.relauncher.FMLLaunchHandler.side() == net.minecraftforge.fml.relauncher.Side.SERVER) {
+                LOGGER.info("Detected dedicated server environment; skipping client-only Aureum mixins.");
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
         List<IncompatibleModRegistry.IncompatibleEntry> conflicts = IncompatibleModRegistry.scanAndRecordConflicts();
         if (!conflicts.isEmpty()) {
             LOGGER.error(IncompatibleModRegistry.formatConflictSummary(conflicts));

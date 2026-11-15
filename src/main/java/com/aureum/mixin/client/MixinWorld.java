@@ -1,7 +1,11 @@
 package com.aureum.mixin.client;
 
 import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.features.colormaps.CustomColormapManager;
+import net.minecraft.client.Minecraft;
+import net.minecraft.entity.Entity;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -12,6 +16,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class MixinWorld {
     @Inject(method = "getCombinedLight", at = @At("RETURN"), cancellable = true, require = 0)
     private void aureum$applyDynamicLightToEntities(BlockPos pos, int lightValue, CallbackInfoReturnable<Integer> cir) {
+        World self = (World) (Object) this;
+        if (!self.isRemote) {
+            return;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || !mc.isCallingFromMinecraftThread()) {
+            return;
+        }
         AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
         if (!renderer.isApplyingEntityDynamicLight() || renderer.isSamplingStaticLightOnly() || pos == null) {
             return;
@@ -24,6 +36,55 @@ public abstract class MixinWorld {
         int blockCoord = combined & 0xFFFF;
         if (dynCoord > blockCoord) {
             cir.setReturnValue((combined & 0xFFFF0000) | dynCoord);
+        }
+    }
+
+    @Inject(method = "getSkyColorBody", at = @At("RETURN"), cancellable = true, remap = false, require = 0)
+    private void aureum$applyCustomSkyColormap(Entity entityIn, float partialTicks, CallbackInfoReturnable<Vec3d> cir) {
+        World self = (World) (Object) this;
+        if (!self.isRemote || entityIn == null) {
+            return;
+        }
+        int y = Math.max(0, Math.min(255, (int) Math.floor(entityIn.posY)));
+        int rgb = CustomColormapManager.getInstance().resolveSkyColor(
+                self.provider.getDimension(),
+                self.getBiome(entityIn.getPosition()),
+                y
+        );
+        if (rgb >= 0) {
+            Vec3d vanilla = cir.getReturnValue();
+            if (vanilla == null) {
+                return;
+            }
+            float celestial = self.getCelestialAngle(partialTicks);
+            float brightness = Math.max(0.0f, Math.min(1.0f, (float) Math.cos(celestial * (Math.PI * 2.0)) * 2.0f + 0.5f));
+            double r = (((rgb >> 16) & 0xFF) / 255.0) * brightness;
+            double g = (((rgb >> 8) & 0xFF) / 255.0) * brightness;
+            double b = ((rgb & 0xFF) / 255.0) * brightness;
+
+            float rain = self.getRainStrength(partialTicks);
+            if (rain > 0.0f) {
+                double luma = (r * 0.30 + g * 0.59 + b * 0.11) * 0.6;
+                double k = 1.0 - rain * 0.75;
+                r = r * k + luma * (1.0 - k);
+                g = g * k + luma * (1.0 - k);
+                b = b * k + luma * (1.0 - k);
+            }
+            float thunder = self.getThunderStrength(partialTicks);
+            if (thunder > 0.0f) {
+                double luma = (r * 0.30 + g * 0.59 + b * 0.11) * 0.2;
+                double k = 1.0 - thunder * 0.75;
+                r = r * k + luma * (1.0 - k);
+                g = g * k + luma * (1.0 - k);
+                b = b * k + luma * (1.0 - k);
+            }
+            if (self.getLastLightningBolt() > 0) {
+                float flash = Math.min(1.0f, (self.getLastLightningBolt() - partialTicks) * 0.45f);
+                r = r * (1.0 - flash) + 0.8 * flash;
+                g = g * (1.0 - flash) + 0.8 * flash;
+                b = b * (1.0 - flash) + 1.0 * flash;
+            }
+            cir.setReturnValue(new Vec3d(r, g, b));
         }
     }
 }

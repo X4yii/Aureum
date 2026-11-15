@@ -6,9 +6,6 @@ import org.spongepowered.asm.mixin.extensibility.IMixinConfig;
 import org.spongepowered.asm.mixin.extensibility.IMixinErrorHandler;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
-/**
- * Provides clear diagnostic context when a core Aureum Mixin fails to prepare or apply.
- */
 public final class AureumMixinErrorHandler implements IMixinErrorHandler {
     private static final Logger LOGGER = LogManager.getLogger("Aureum/Mixin");
 

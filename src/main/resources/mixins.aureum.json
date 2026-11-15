@@ -6,16 +6,25 @@
   "compatibilityLevel": "JAVA_25",
   "target": "@env(DEFAULT)",
   "client": [
+    "client.LayerSheepWoolAccessor",
     "client.MixinEntity",
     "client.MixinEntityRenderer",
     "client.MixinMinecraft",
+    "client.MixinModelRenderer",
+    "client.MixinRenderLivingBase",
+    "client.RenderAccessor",
+    "client.RenderLivingBaseAccessor",
     "client.MixinParticle",
     "client.MixinParticleAccessor",
     "client.MixinParticleManager",
+    "client.MixinRender",
     "client.MixinRenderGlobal",
     "client.MixinTextureMap",
+    "client.TextureAtlasSpriteAccessor",
     "client.MixinWorld",
-    "client.MixinWorldClient"
+    "client.MixinWorldClient",
+    "gui.FontRendererAccessor",
+    "gui.MixinFontRenderer"
   ],
   "mixins": [],
   "injectors": {

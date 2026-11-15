@@ -592,6 +592,8 @@ public final class AureumWorldRenderer {
         FastWeatherRenderer.getInstance().invalidate();
         FastParticleRenderer.getInstance().destroy();
         SmartAnimationTracker.reset();
+        com.aureum.features.entitymodels.random.RandomEntitiesManager.getInstance().clearWorldCache();
+        com.aureum.features.entitymodels.cem.CemRegistry.getInstance().clearWorldCache();
         if (backend != null) {
             backend.destroy();
             backend = null;

@@ -2,6 +2,8 @@ package com.aureum.mixin.client;
 
 import com.aureum.AureumMod;
 import com.aureum.core.DynamicFpsController;
+import com.aureum.engine.pipeline.immediate.ImmediateBufferBuilder;
+import com.aureum.features.customsky.CustomSkyRenderer;
 import com.aureum.gui.AureumGuiOpener;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
@@ -29,11 +31,41 @@ public abstract class MixinMinecraft {
 
     @Inject(method = "displayGuiScreen", at = @At("HEAD"), cancellable = true)
     private void aureum$replaceVideoSettings(GuiScreen guiScreenIn, CallbackInfo ci) {
-        if (guiScreenIn instanceof GuiVideoSettings && !GuiScreen.isShiftKeyDown()) {
+        if (guiScreenIn != null && guiScreenIn.getClass() == GuiVideoSettings.class && !GuiScreen.isShiftKeyDown()) {
             Minecraft mc = (Minecraft) (Object) this;
             if (AureumGuiOpener.tryOpenVideoSettings(mc, mc.currentScreen)) {
                 ci.cancel();
             }
         }
+    }
+
+    @Inject(method = "runGameLoop", at = @At("HEAD"), require = 0)
+    private void aureum$beginImmediateFrame(CallbackInfo ci) {
+        com.aureum.core.FrameTimeTracker.getInstance().recordFrame();
+        ImmediateBufferBuilder.getInstance().beginFrame();
+    }
+
+    @Inject(method = "runGameLoop", at = @At("RETURN"), require = 0)
+    private void aureum$endImmediateFrame(CallbackInfo ci) {
+        ImmediateBufferBuilder.getInstance().endFrame();
+    }
+
+    @Inject(method = "refreshResources", at = @At("HEAD"), require = 0)
+    private void aureum$beforeRefreshResources(CallbackInfo ci) {
+        com.aureum.engine.AureumWorldRenderer.getInstance().pauseMeshingForResourceReload();
+    }
+
+    @Inject(method = "refreshResources", at = @At("RETURN"), require = 0)
+    private void aureum$afterRefreshResources(CallbackInfo ci) {
+        com.aureum.engine.AureumWorldRenderer.getInstance().resumeAfterResourceReload();
+    }
+
+    @Inject(method = "shutdownMinecraftApplet", at = @At("HEAD"), require = 0)
+    private void aureum$destroyImmediateBuffer(CallbackInfo ci) {
+        com.aureum.features.zoom.ZoomController.getInstance().restoreOnShutdown((Minecraft) (Object) this);
+        com.aureum.engine.AureumWorldRenderer.getInstance().shutdown();
+        ImmediateBufferBuilder.getInstance().destroy();
+        CustomSkyRenderer.getInstance().destroy();
+        AureumMod.closeOffHeapArenaManager();
     }
 }
