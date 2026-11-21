@@ -10,9 +10,6 @@ import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 
 import java.util.Locale;
 
-/**
- * Low-contrast, eye-friendly FPS HUD rendered via x4ui.
- */
 public final class FpsHud {
     private static final int BG_COLOR = 0xAA141820;
     private static final int BORDER_COLOR = 0x55303A4A;
@@ -46,7 +43,6 @@ public final class FpsHud {
         }
 
         GLGraphics g = GLGraphics.INSTANCE;
-        g.reset();
         int padX = 7;
         int padY = 4;
         int textW = g.getStringWidth(cachedText);
@@ -58,12 +54,16 @@ public final class FpsHud {
 
         g.drawRoundedRect(x, y, boxW, boxH, 4, BG_COLOR);
         g.drawRoundedBorder(x, y, boxW, boxH, 4, 1, BORDER_COLOR);
-        g.drawString(cachedText, x + padX, y + padY,
-                cfg.fpsDisplayMode == AureumConfig.FpsDisplayMode.SIMPLE ? TEXT_PRIMARY : TEXT_MUTED, false);
 
         String fpsLead = extractAdvancedLeadText(cfg.fpsDisplayMode, cachedText);
         if (fpsLead != null) {
             g.drawString(fpsLead, x + padX, y + padY, TEXT_PRIMARY, false);
+            String tail = cachedText.substring(fpsLead.length());
+            if (!tail.isEmpty()) {
+                g.drawString(tail, x + padX + g.getStringWidth(fpsLead), y + padY, TEXT_MUTED, false);
+            }
+        } else {
+            g.drawString(cachedText, x + padX, y + padY, TEXT_PRIMARY, false);
         }
         g.resetColor();
     }
