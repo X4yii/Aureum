@@ -71,7 +71,6 @@ cleanroom {
         }
         server {
             configure {
-                args '--mixin', 'mixins.aureum.json'
                 jvmArgs extra_jvm_args.tokenize()
                 jvmArgs = jvmArgs + '-Xmx1500M'
             }
