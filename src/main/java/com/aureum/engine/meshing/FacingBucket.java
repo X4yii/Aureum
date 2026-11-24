@@ -25,13 +25,14 @@ public enum FacingBucket {
         double maxY = minY + 16.0;
         double maxZ = minZ + 16.0;
 
+        double margin = 0.5;
         int mask = 1 << UNASSIGNED.index;
-        if (camZ <= maxZ) mask |= (1 << NORTH.index);
-        if (camZ >= minZ) mask |= (1 << SOUTH.index);
-        if (camX <= maxX) mask |= (1 << WEST.index);
-        if (camX >= minX) mask |= (1 << EAST.index);
-        if (camY <= maxY) mask |= (1 << DOWN.index);
-        if (camY >= minY) mask |= (1 << UP.index);
+        if (camZ <= maxZ + margin) mask |= (1 << NORTH.index);
+        if (camZ >= minZ - margin) mask |= (1 << SOUTH.index);
+        if (camX <= maxX + margin) mask |= (1 << WEST.index);
+        if (camX >= minX - margin) mask |= (1 << EAST.index);
+        if (camY <= maxY + margin) mask |= (1 << DOWN.index);
+        if (camY >= minY - margin) mask |= (1 << UP.index);
         return mask;
     }
 }
