@@ -3,6 +3,7 @@ package com.aureum.mixin.client;
 import com.aureum.engine.AureumWorldRenderer;
 import com.aureum.engine.pipeline.FastCloudRenderer;
 import com.aureum.features.customsky.CustomSkyRenderer;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.client.multiplayer.WorldClient;
@@ -74,28 +75,41 @@ public abstract class MixinRenderGlobal {
         }
     }
 
-    @Inject(method = "setWorldAndLoadRenderers", at = @At("HEAD"))
-    private void aureum$beforeWorldChanged(WorldClient worldClientIn, CallbackInfo ci) {
+    @WrapMethod(method = "setWorldAndLoadRenderers")
+    private void aureum$wrapWorldChanged(WorldClient worldClientIn, Operation<Void> original) {
         aureum$inSetWorld = true;
-    }
-
-    @Inject(method = "setWorldAndLoadRenderers", at = @At("TAIL"))
-    private void aureum$onWorldChanged(WorldClient worldClientIn, CallbackInfo ci) {
-        aureum$inSetWorld = false;
+        try {
+            original.call(worldClientIn);
+        } finally {
+            aureum$inSetWorld = false;
+        }
         AureumWorldRenderer.getInstance().onWorldChanged(worldClientIn);
         aureum$releaseVanillaRenderResources();
     }
 
     @Inject(method = "loadRenderers", at = @At("HEAD"), cancellable = true)
     private void aureum$beforeLoadRenderers(CallbackInfo ci) {
-        if (!aureum$inSetWorld && AureumWorldRenderer.getInstance().isHandlingRenderers()) {
+        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        if (renderer.isReloadingResources()) {
+            ci.cancel();
+            return;
+        }
+        if (aureum$inSetWorld) {
+            if (com.aureum.AureumMod.getConfig().enableChunkRenderer
+                    && com.aureum.AureumMod.getResolvedProfile() != null
+                    && com.aureum.AureumMod.getResolvedProfile().modernBackendActive()) {
+                ci.cancel();
+            }
+            return;
+        }
+        if (renderer.isActive()) {
             net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
             if (mc != null && mc.gameSettings != null) {
                 this.renderDistanceChunks = mc.gameSettings.renderDistanceChunks;
                 net.minecraft.init.Blocks.LEAVES.setGraphicsLevel(mc.gameSettings.fancyGraphics);
                 net.minecraft.init.Blocks.LEAVES2.setGraphicsLevel(mc.gameSettings.fancyGraphics);
             }
-            AureumWorldRenderer.getInstance().onReloadRenderers();
+            renderer.onReloadRenderers();
             aureum$releaseVanillaRenderResources();
             ci.cancel();
         }
@@ -103,7 +117,9 @@ public abstract class MixinRenderGlobal {
 
     @Inject(method = "loadRenderers", at = @At("TAIL"))
     private void aureum$onLoadRenderers(CallbackInfo ci) {
-        if (!aureum$inSetWorld && !AureumWorldRenderer.getInstance().isCircuitBreakerTripped()) {
+        if (!aureum$inSetWorld
+                && !AureumWorldRenderer.getInstance().isReloadingResources()
+                && !AureumWorldRenderer.getInstance().isCircuitBreakerTripped()) {
             AureumWorldRenderer.getInstance().onReloadRenderers();
             aureum$releaseVanillaRenderResources();
         }
@@ -119,6 +135,10 @@ public abstract class MixinRenderGlobal {
             CallbackInfo ci
     ) {
         AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        if (renderer.isReloadingResources()) {
+            ci.cancel();
+            return;
+        }
         if (renderer.isActive()) {
             try {
                 if (setLightUpdates != null && !setLightUpdates.isEmpty()) {
@@ -138,7 +158,7 @@ public abstract class MixinRenderGlobal {
     @Inject(method = "updateChunks", at = @At("HEAD"), cancellable = true)
     private void aureum$onUpdateChunks(long finishTimeNano, CallbackInfo ci) {
         AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
-        if (renderer.isActive()) {
+        if (renderer.isHandlingRenderers()) {
             ci.cancel();
         }
     }
@@ -152,6 +172,10 @@ public abstract class MixinRenderGlobal {
             CallbackInfoReturnable<Integer> cir
     ) {
         AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        if (renderer.isReloadingResources()) {
+            cir.setReturnValue(0);
+            return;
+        }
         if (renderer.isActive()) {
             try {
                 renderer.renderBlockLayer(blockLayerIn);
@@ -170,6 +194,10 @@ public abstract class MixinRenderGlobal {
             CallbackInfo ci
     ) {
         AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        if (renderer.isReloadingResources()) {
+            ci.cancel();
+            return;
+        }
         if (renderer.isActive()) {
             try {
                 renderer.renderEntitiesAndTileEntities(
@@ -203,7 +231,7 @@ public abstract class MixinRenderGlobal {
             method = "renderSky(FI)V",
             at = @At(
                     value = "INVOKE",
-                    target = "Lnet/minecraft/client/renderer/texture/TextureManager;bindTexture(Lnet/minecraft/util/ResourceLocation;)V",
+                    target = "Lnet/minecraft/client/renderer/GlStateManager;tryBlendFuncSeparate(Lnet/minecraft/client/renderer/GlStateManager$SourceFactor;Lnet/minecraft/client/renderer/GlStateManager$DestFactor;Lnet/minecraft/client/renderer/GlStateManager$SourceFactor;Lnet/minecraft/client/renderer/GlStateManager$DestFactor;)V",
                     ordinal = 0
             ),
             require = 0
@@ -237,7 +265,7 @@ public abstract class MixinRenderGlobal {
     @Inject(method = "getDebugInfoRenders", at = @At("HEAD"), cancellable = true)
     private void aureum$onGetDebugInfoRenders(CallbackInfoReturnable<String> cir) {
         AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
-        if (renderer.isActive()) {
+        if (renderer.isHandlingRenderers()) {
             var stats = renderer.getBackendStats();
             cir.setReturnValue("C: " + stats.visibleSections() + "/" + stats.activeSections()
                     + " (Aureum " + renderer.getBackendName() + ")");
@@ -246,7 +274,7 @@ public abstract class MixinRenderGlobal {
 
     @Inject(method = "stopChunkUpdates", at = @At("HEAD"), cancellable = true)
     private void aureum$onStopChunkUpdates(CallbackInfo ci) {
-        if (AureumWorldRenderer.getInstance().isActive()) {
+        if (AureumWorldRenderer.getInstance().isHandlingRenderers()) {
             ci.cancel();
         }
     }
@@ -254,7 +282,7 @@ public abstract class MixinRenderGlobal {
     @Inject(method = "hasNoChunkUpdates", at = @At("HEAD"), cancellable = true)
     private void aureum$onHasNoChunkUpdates(CallbackInfoReturnable<Boolean> cir) {
         AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
-        if (renderer.isActive()) {
+        if (renderer.isHandlingRenderers()) {
             cir.setReturnValue(renderer.hasNoChunkUpdates());
         }
     }
@@ -282,8 +310,10 @@ public abstract class MixinRenderGlobal {
             CallbackInfo ci
     ) {
         AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
-        if (renderer.isActive()) {
-            renderer.markBlockRangeDirty(minX, minY, minZ, maxX, maxY, maxZ);
+        if (renderer.isHandlingRenderers()) {
+            if (renderer.isActive()) {
+                renderer.markBlockRangeDirty(minX, minY, minZ, maxX, maxY, maxZ);
+            }
             ci.cancel();
         }
     }

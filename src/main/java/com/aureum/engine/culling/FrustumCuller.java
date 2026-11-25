@@ -22,7 +22,7 @@ public final class FrustumCuller {
     private void setPlane(int idx, float a, float b, float c, float d) {
         double lenSq = (double) a * a + (double) b * b + (double) c * c;
         int off = idx * 4;
-        if (lenSq < 1e-12 || !Double.isFinite(lenSq)) {
+        if (lenSq < 1e-12 || !Double.isFinite(lenSq) || !Float.isFinite(d)) {
             planes[off] = 0.0f;
             planes[off + 1] = 0.0f;
             planes[off + 2] = 0.0f;

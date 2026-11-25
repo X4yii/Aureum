@@ -20,7 +20,6 @@ public final class CemRenderContext implements CemParamSource {
         float headPitch;
         float scaleFactor = 0.0625f;
         float partialTicks;
-        boolean hurtOverlayActive;
         boolean adHoc;
         ResourceLocation lastBoundTexture;
 
@@ -33,7 +32,6 @@ public final class CemRenderContext implements CemParamSource {
             headPitch = 0.0f;
             scaleFactor = 0.0625f;
             partialTicks = 0.0f;
-            hurtOverlayActive = false;
             adHoc = false;
             lastBoundTexture = null;
         }
@@ -123,12 +121,6 @@ public final class CemRenderContext implements CemParamSource {
         }
     }
 
-    public static void setHurtOverlayActive(boolean active) {
-        if (INSTANCE.depth >= 0 && INSTANCE.overflowDepth == 0) {
-            INSTANCE.stack[INSTANCE.depth].hurtOverlayActive = active;
-        }
-    }
-
     public static void setLastBoundTexture(ResourceLocation location) {
         if (INSTANCE.depth >= 0 && INSTANCE.overflowDepth == 0) {
             INSTANCE.stack[INSTANCE.depth].lastBoundTexture = location;
@@ -141,10 +133,6 @@ public final class CemRenderContext implements CemParamSource {
 
     public EntityLivingBase getActiveEntity() {
         return depth >= 0 ? stack[depth].entity : null;
-    }
-
-    public boolean isHurtOverlayActive() {
-        return depth >= 0 && stack[depth].hurtOverlayActive;
     }
 
     @Override
@@ -201,7 +189,39 @@ public final class CemRenderContext implements CemParamSource {
             case IS_SNEAKING -> (e != null && e.isSneaking()) ? 1.0 : 0.0;
             case IS_SPRINTING -> (e != null && e.isSprinting()) ? 1.0 : 0.0;
             case IS_WET -> (e != null && e.isWet()) ? 1.0 : 0.0;
+            case IS_AGGRESSIVE -> (e instanceof net.minecraft.entity.EntityLiving living && living.getAttackTarget() != null) ? 1.0 : 0.0;
+            case IS_SITTING -> (e instanceof net.minecraft.entity.passive.EntityTameable tame && tame.isSitting()) ? 1.0 : 0.0;
+            case IS_TAMED -> (e instanceof net.minecraft.entity.passive.EntityTameable tame && tame.isTamed()) ? 1.0 : 0.0;
+            case IS_IN_HAND, IS_IN_GUI, IS_IN_GROUND, IS_IN_ITEM_FRAME, IS_ON_HEAD, IS_ON_SHOULDER,
+                    RULE_INDEX, ANGER_TIME, ANGER_TIME_START -> 0.0;
+            case FRAME_COUNTER -> (double) (passToken & 0x7FFFFFFFL);
+            case DIMENSION -> (e != null && e.world != null && e.world.provider != null) ? e.world.provider.getDimension() : 0.0;
+            case PLAYER_POS_X -> resolvePlayerCoord(0);
+            case PLAYER_POS_Y -> resolvePlayerCoord(1);
+            case PLAYER_POS_Z -> resolvePlayerCoord(2);
+            case PLAYER_ROT_X -> resolvePlayerRot(true);
+            case PLAYER_ROT_Y -> resolvePlayerRot(false);
         };
+    }
+
+    private static double resolvePlayerCoord(int axis) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.player == null) {
+            return 0.0;
+        }
+        return switch (axis) {
+            case 0 -> mc.player.posX;
+            case 1 -> mc.player.posY;
+            default -> mc.player.posZ;
+        };
+    }
+
+    private static double resolvePlayerRot(boolean pitch) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.player == null) {
+            return 0.0;
+        }
+        return pitch ? mc.player.rotationPitch : mc.player.rotationYaw;
     }
 
     private Frame activeFrame() {

@@ -119,7 +119,7 @@ public final class CustomSkyLayer {
     public final Set<String> biomes;
     public final int minHeight;
     public final int maxHeight;
-    public final int daysMask;
+    public final long daysMask;
     public final int daysLoop;
     public final boolean alwaysVisible;
 
@@ -139,7 +139,7 @@ public final class CustomSkyLayer {
             Set<String> biomes,
             int minHeight,
             int maxHeight,
-            int daysMask,
+            long daysMask,
             int daysLoop
     ) {
         this(source, startFadeIn, endFadeIn, startFadeOut, endFadeOut, blend, rotate, speed,
@@ -162,7 +162,7 @@ public final class CustomSkyLayer {
             Set<String> biomes,
             int minHeight,
             int maxHeight,
-            int daysMask,
+            long daysMask,
             int daysLoop,
             boolean alwaysVisible
     ) {
@@ -174,11 +174,11 @@ public final class CustomSkyLayer {
         this.blend = blend != null ? blend : BlendMode.ADD;
         this.rotate = rotate;
         this.speed = speed;
-        float len = (float) Math.sqrt(axisX * axisX + axisY * axisY + axisZ * axisZ);
-        if (len > 1e-4f) {
-            this.axisX = axisX / len;
-            this.axisY = axisY / len;
-            this.axisZ = axisZ / len;
+        double len = Math.sqrt((double) axisX * axisX + (double) axisY * axisY + (double) axisZ * axisZ);
+        if (Double.isFinite(len) && len > 1e-4) {
+            this.axisX = (float) (axisX / len);
+            this.axisY = (float) (axisY / len);
+            this.axisZ = (float) (axisZ / len);
         } else {
             this.axisX = 1.0f;
             this.axisY = 0.0f;
@@ -234,11 +234,11 @@ public final class CustomSkyLayer {
     }
 
     public boolean matchesDay(long worldTime) {
-        if (daysMask == 0) {
+        if (daysMask == 0L) {
             return true;
         }
         int day = (int) Math.floorMod(worldTime / TICKS_PER_DAY, daysLoop);
-        return day < 31 && (daysMask & (1 << day)) != 0;
+        return day < 63 && (daysMask & (1L << day)) != 0L;
     }
 
     public boolean matchesBiomeAndHeight(Biome biome, int y) {

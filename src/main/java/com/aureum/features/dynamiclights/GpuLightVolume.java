@@ -45,22 +45,27 @@ public final class GpuLightVolume {
         if (initialized) {
             return;
         }
-        opacityGrid.initializeGl();
-        lightTexA = createLightTexture3D();
-        lightTexB = createLightTexture3D();
-        activeOutputTex = lightTexA;
+        try {
+            opacityGrid.initializeGl();
+            lightTexA = createLightTexture3D();
+            lightTexB = createLightTexture3D();
+            activeOutputTex = lightTexA;
 
-        String seedSrc = GlShaderUtils.loadResource("/assets/aureum/shaders/light_seed.comp");
-        seedProgram = GlShaderUtils.linkComputeProgram(seedSrc);
-        int uboIdx = GL31.glGetUniformBlockIndex(seedProgram, "DynamicLightsUBO");
-        if (uboIdx != GL31.GL_INVALID_INDEX) {
-            GL31.glUniformBlockBinding(seedProgram, uboIdx, UniformLightBuffer.UBO_BINDING);
+            String seedSrc = GlShaderUtils.loadResource("/assets/aureum/shaders/light_seed.comp");
+            seedProgram = GlShaderUtils.linkComputeProgram(seedSrc);
+            int uboIdx = GL31.glGetUniformBlockIndex(seedProgram, "DynamicLightsUBO");
+            if (uboIdx != GL31.GL_INVALID_INDEX) {
+                GL31.glUniformBlockBinding(seedProgram, uboIdx, UniformLightBuffer.UBO_BINDING);
+            }
+            uSeedGridRelOrigin = GL20.glGetUniformLocation(seedProgram, "uGridRelOrigin");
+
+            String propSrc = GlShaderUtils.loadResource("/assets/aureum/shaders/light_propagate.comp");
+            propagateProgram = GlShaderUtils.linkComputeProgram(propSrc);
+            initialized = true;
+        } catch (Throwable t) {
+            destroy();
+            throw t;
         }
-        uSeedGridRelOrigin = GL20.glGetUniformLocation(seedProgram, "uGridRelOrigin");
-
-        String propSrc = GlShaderUtils.loadResource("/assets/aureum/shaders/light_propagate.comp");
-        propagateProgram = GlShaderUtils.linkComputeProgram(propSrc);
-        initialized = true;
     }
 
     public void updateAndPropagate(
@@ -170,19 +175,26 @@ public final class GpuLightVolume {
         if (!initialized) {
             return;
         }
-        GlStateManager.setActiveTexture(GL13.GL_TEXTURE0 + DYN_LIGHT_TEX_UNIT);
+        int prevActive = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
+        setActiveTextureUnit(GL13.GL_TEXTURE0 + DYN_LIGHT_TEX_UNIT);
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, activeOutputTex != 0 ? activeOutputTex : lightTexA);
-        GlStateManager.setActiveTexture(GL13.GL_TEXTURE0 + OPACITY_TEX_UNIT);
+        setActiveTextureUnit(GL13.GL_TEXTURE0 + OPACITY_TEX_UNIT);
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, opacityGrid.getTextureId());
-        GlStateManager.setActiveTexture(GL13.GL_TEXTURE0);
+        setActiveTextureUnit(prevActive);
     }
 
     public void unbindTexturesForSampling() {
-        GlStateManager.setActiveTexture(GL13.GL_TEXTURE0 + DYN_LIGHT_TEX_UNIT);
+        int prevActive = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
+        setActiveTextureUnit(GL13.GL_TEXTURE0 + DYN_LIGHT_TEX_UNIT);
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
-        GlStateManager.setActiveTexture(GL13.GL_TEXTURE0 + OPACITY_TEX_UNIT);
+        setActiveTextureUnit(GL13.GL_TEXTURE0 + OPACITY_TEX_UNIT);
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
-        GlStateManager.setActiveTexture(GL13.GL_TEXTURE0);
+        setActiveTextureUnit(prevActive);
+    }
+
+    private static void setActiveTextureUnit(int unit) {
+        GlStateManager.setActiveTexture(unit);
+        GL13.glActiveTexture(unit);
     }
 
     public OpacityVolumeGrid getOpacityGrid() {

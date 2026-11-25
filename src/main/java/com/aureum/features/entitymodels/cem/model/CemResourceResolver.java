@@ -23,7 +23,12 @@ public final class CemResourceResolver {
 
     public static ResourceLocation resolve(String path, String defaultNs, String baseDir, String defaultExt) {
         String p = path.trim();
-        if (defaultExt != null && !p.endsWith(defaultExt) && !p.contains(".")) {
+        while (p.startsWith("/")) {
+            p = p.substring(1);
+        }
+        int lastSlash = p.lastIndexOf('/');
+        String filePart = lastSlash >= 0 ? p.substring(lastSlash + 1) : p;
+        if (defaultExt != null && !filePart.endsWith(defaultExt) && !filePart.contains(".")) {
             p = p + defaultExt;
         }
         if (p.startsWith("./")) {

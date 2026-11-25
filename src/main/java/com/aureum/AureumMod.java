@@ -1,13 +1,12 @@
 package com.aureum;
 
-import com.aureum.compat.IncompatibleModException;
 import com.aureum.compat.IncompatibleModRegistry;
+import com.aureum.gui.AureumGuiOpener;
 import com.aureum.config.AureumConfig;
 import com.aureum.config.HardwareDetector;
 import com.aureum.config.ProfileManager;
 import com.aureum.core.memory.OffHeapArenaManager;
 import com.aureum.debug.AureumF3Overlay;
-import com.aureum.engine.AureumWorldRenderer;
 import com.aureum.features.colormaps.CustomColormapManager;
 import com.aureum.features.ctm.CtmModpackConfig;
 import com.aureum.features.ctm.CtmRegistry;
@@ -18,7 +17,6 @@ import com.aureum.features.zoom.ZoomController;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.IReloadableResourceManager;
 import net.minecraftforge.common.MinecraftForge;
-import net.minecraftforge.fml.common.Loader;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 import net.minecraftforge.fml.common.event.FMLPostInitializationEvent;
@@ -34,7 +32,7 @@ import java.nio.file.Path;
         version = AureumMod.VERSION,
         clientSideOnly = true,
         acceptableRemoteVersions = "*",
-        dependencies = "after:x4ui"
+        dependencies = "required-after:x4ui"
 )
 public final class AureumMod {
     public static final String MOD_ID = "@{MOD_ID}";
@@ -47,16 +45,17 @@ public final class AureumMod {
     private static HardwareDetector.HardwareReport hardwareReport;
     private static ProfileManager.ResolvedProfile resolvedProfile;
     private static OffHeapArenaManager offHeapArenaManager;
+    private static volatile boolean compatibilityBlocked = false;
 
     @Mod.EventHandler
     public void onPreInit(FMLPreInitializationEvent event) {
-        if (!IncompatibleModRegistry.hasConflicts()) {
-            IncompatibleModRegistry.scanAndRecordConflicts();
-        }
+        Path configDir = event.getModConfigurationDirectory().toPath();
+        IncompatibleModRegistry.scanAndRecordConflicts(configDir, false);
         if (IncompatibleModRegistry.hasConflicts()) {
-            throw new IncompatibleModException(IncompatibleModRegistry.getDetectedConflicts());
+            compatibilityBlocked = true;
+            return;
         }
-        configPath = event.getModConfigurationDirectory().toPath().resolve("aureum.cfg");
+        configPath = configDir.resolve("aureum.cfg");
         config = AureumConfig.loadOrCreate(configPath);
         CtmModpackConfig.loadOrCreate(event.getModConfigurationDirectory().toPath().resolve("aureum_ctm.cfg"));
         MinecraftForge.EVENT_BUS.register(CtmRegistry.getInstance());
@@ -67,6 +66,10 @@ public final class AureumMod {
 
     @Mod.EventHandler
     public void onInit(FMLInitializationEvent event) {
+        if (compatibilityBlocked) {
+            MinecraftForge.EVENT_BUS.register(new CompatScreenTrigger());
+            return;
+        }
         if (config == null) {
             config = AureumConfig.defaults();
         }
@@ -81,23 +84,61 @@ public final class AureumMod {
             rrm.registerReloadListener(RandomEntitiesManager.getInstance());
             rrm.registerReloadListener(CemRegistry.getInstance());
         }
-        if (Loader.isModLoaded("x4ui")) {
-            HudBridge.register();
+        MinecraftForge.EVENT_BUS.register(new com.aureum.gui.FpsHud());
+        if (IncompatibleModRegistry.hasReplacedMods()) {
+            MinecraftForge.EVENT_BUS.register(new CompatScreenTrigger());
         }
     }
 
-    private static final class HudBridge {
-        static void register() {
-            MinecraftForge.EVENT_BUS.register(new com.aureum.gui.FpsHud());
+    private static final class CompatScreenTrigger {
+        private boolean shownNotice = false;
+
+        @net.minecraftforge.fml.common.eventhandler.SubscribeEvent
+        public void onGuiOpen(net.minecraftforge.client.event.GuiOpenEvent event) {
+            if (!(event.getGui() instanceof net.minecraft.client.gui.GuiMainMenu)) {
+                return;
+            }
+            if (compatibilityBlocked) {
+                net.minecraft.client.gui.GuiScreen screen = AureumGuiOpener.createCompatibilityScreen(
+                        event.getGui(),
+                        IncompatibleModRegistry.getDetectedIncompatible(),
+                        IncompatibleModRegistry.getDetectedReplaced()
+                );
+                if (screen != null) {
+                    event.setGui(screen);
+                }
+                return;
+            }
+            if (shownNotice) {
+                return;
+            }
+            shownNotice = true;
+            if (!getConfig().suppressReplacedModsNotice && IncompatibleModRegistry.hasReplacedMods()) {
+                net.minecraft.client.gui.GuiScreen screen = AureumGuiOpener.createCompatibilityScreen(
+                        event.getGui(),
+                        java.util.List.of(),
+                        IncompatibleModRegistry.getDetectedReplaced()
+                );
+                if (screen != null) {
+                    event.setGui(screen);
+                }
+            }
         }
     }
 
     @Mod.EventHandler
     public void onPostInit(FMLPostInitializationEvent event) {
+        if (compatibilityBlocked) {
+            return;
+        }
         if (hardwareReport == null) {
             inspectHardwareOnRenderThread();
         }
         CemRegistry.getInstance().ensureApplied();
+    }
+
+    public static boolean isCompatibilityBlocked() {
+        return compatibilityBlocked;
     }
 
     public static void inspectHardwareOnRenderThread() {

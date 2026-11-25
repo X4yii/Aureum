@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class SmartAnimationTracker {
     private static final ConcurrentHashMap<TextureAtlasSprite, Integer> SPRITE_IDS = new ConcurrentHashMap<>(256);
     private static final AtomicInteger NEXT_ID = new AtomicInteger(0);
+    private static final AtomicInteger GENERATION = new AtomicInteger(0);
     private static final BitSet VISIBLE_THIS_FRAME = new BitSet(256);
 
     private static int lastUpdatedCount = 0;
@@ -26,11 +27,15 @@ public final class SmartAnimationTracker {
         if (sprite == null || !sprite.hasAnimationMetadata()) {
             return -1;
         }
+        int gen = GENERATION.get();
         Integer existing = SPRITE_IDS.get(sprite);
         if (existing != null) {
             return existing;
         }
-        return SPRITE_IDS.computeIfAbsent(sprite, k -> NEXT_ID.getAndIncrement());
+        if (GENERATION.get() != gen) {
+            return -1;
+        }
+        return SPRITE_IDS.computeIfAbsent(sprite, k -> GENERATION.get() == gen ? NEXT_ID.getAndIncrement() : -1);
     }
 
     public static void beginVisibleCollection() {
@@ -120,6 +125,7 @@ public final class SmartAnimationTracker {
     }
 
     public static void reset() {
+        GENERATION.incrementAndGet();
         SPRITE_IDS.clear();
         NEXT_ID.set(0);
         VISIBLE_THIS_FRAME.clear();

@@ -8,5 +8,8 @@
 	"credits": "@{MOD_CREDITS}",
 	"url": "@{MOD_URL}",
 	"updateJSON": "@{MOD_UPDATE_JSON}",
-	"logoFile": "@{MOD_LOGO_PATH}"
+	"logoFile": "@{MOD_LOGO_PATH}",
+	"useDependencyInformation": true,
+	"requiredMods": ["x4ui"],
+	"dependencies": ["x4ui"]
 }]

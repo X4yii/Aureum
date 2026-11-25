@@ -49,6 +49,13 @@ public final class CemRegistry implements IResourceManagerReloadListener {
         return INSTANCE;
     }
 
+    public void shutdown() {
+        restoreAllApplied();
+        customTexturesByEntity.clear();
+        definitions = Collections.emptyMap();
+        pendingApply = false;
+    }
+
     public void clearWorldCache() {
         for (int i = 0, n = appliedEntries.size(); i < n; i++) {
             appliedEntries.get(i).builtModel().sharedState().clear();
@@ -81,21 +88,27 @@ public final class CemRegistry implements IResourceManagerReloadListener {
         customTexturesByEntity.clear();
         Map<String, CemModelDefinition> loaded = new HashMap<>();
 
-        for (String prefix : CEM_PREFIXES) {
-            List<ResourceLocation> jems = ResourcePackScanner.findResources("minecraft", prefix, ".jem");
-            for (ResourceLocation loc : jems) {
-                String name = extractEntityName(loc.getPath());
-                if (name == null || name.isEmpty()) {
-                    continue;
-                }
-                try (IResource res = resourceManager.getResource(loc);
-                     InputStream is = res.getInputStream()) {
-                    CemModelDefinition def = CemParser.parseJem(loc, name, is, resourceManager);
-                    if (def != null && !def.getRootParts().isEmpty()) {
-                        loaded.put(name, def);
+        java.util.Set<String> domains = resourceManager.getResourceDomains();
+        if (domains == null || domains.isEmpty()) {
+            domains = Collections.singleton("minecraft");
+        }
+        for (String domain : domains) {
+            for (String prefix : CEM_PREFIXES) {
+                List<ResourceLocation> jems = ResourcePackScanner.findResources(domain, prefix, ".jem");
+                for (ResourceLocation loc : jems) {
+                    String name = extractEntityName(loc.getPath());
+                    if (name == null || name.isEmpty()) {
+                        continue;
                     }
-                } catch (IOException | RuntimeException e) {
-                    AureumMod.LOGGER.warn("Failed to parse CEM model {}: {}", loc, e.getMessage());
+                    try (IResource res = resourceManager.getResource(loc);
+                         InputStream is = res.getInputStream()) {
+                        CemModelDefinition def = CemParser.parseJem(loc, name, is, resourceManager);
+                        if (def != null && !def.getRootParts().isEmpty()) {
+                            loaded.put(name, def);
+                        }
+                    } catch (IOException | RuntimeException e) {
+                        AureumMod.LOGGER.warn("Failed to parse CEM model {}: {}", loc, e.getMessage());
+                    }
                 }
             }
         }
@@ -153,7 +166,7 @@ public final class CemRegistry implements IResourceManagerReloadListener {
 
         int appliedCount = 0;
         for (CemModelAdapter adapter : CemModelAdapterRegistry.getAllAdapters()) {
-            CemModelDefinition def = definitions.get(adapter.primaryName());
+            CemModelDefinition def = resolveDefinitionForAdapter(adapter.primaryName());
             if (def == null) {
                 continue;
             }
@@ -184,6 +197,25 @@ public final class CemRegistry implements IResourceManagerReloadListener {
         if (appliedCount > 0) {
             AureumMod.LOGGER.info("Applied {} custom entity models", appliedCount);
         }
+    }
+
+    private CemModelDefinition resolveDefinitionForAdapter(String primaryName) {
+        CemModelDefinition direct = definitions.get(primaryName);
+        if (direct != null) {
+            return direct;
+        }
+        String alias = switch (primaryName) {
+            case "snow_golem" -> "snowman";
+            case "snowman" -> "snow_golem";
+            case "evocation_illager" -> "evoker";
+            case "evoker" -> "evocation_illager";
+            case "vindication_illager" -> "vindicator";
+            case "vindicator" -> "vindication_illager";
+            case "dragon" -> "ender_dragon";
+            case "ender_dragon" -> "dragon";
+            default -> null;
+        };
+        return alias != null ? definitions.get(alias) : null;
     }
 
     private static String extractEntityName(String path) {

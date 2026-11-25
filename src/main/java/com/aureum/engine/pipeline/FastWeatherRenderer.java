@@ -314,7 +314,11 @@ public final class FastWeatherRenderer {
                 int precipY = world.getPrecipitationHeight(scratchPos).getY();
                 colHeight[idx] = precipY;
                 scratchPos.setY(precipY);
-                float temp = world.getBiomeProvider().getTemperatureAtHeight(biome.getTemperature(scratchPos), precipY);
+                float baseTemp = biome.getTemperature(scratchPos);
+                var biomeProvider = world.getBiomeProvider();
+                float temp = biomeProvider != null
+                        ? biomeProvider.getTemperatureAtHeight(baseTemp, precipY)
+                        : baseTemp;
                 colType[idx] = (byte) (temp >= 0.15f && canRain ? 1 : 2);
                 int sampleY = Math.max(precipY, playerY);
                 scratchPos.setY(sampleY);

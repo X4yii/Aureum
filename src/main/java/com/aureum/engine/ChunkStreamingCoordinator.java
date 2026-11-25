@@ -80,7 +80,7 @@ public final class ChunkStreamingCoordinator {
         int spanX = maxX - minX;
         int spanY = maxY - minY;
         int spanZ = maxZ - minZ;
-        if (spanX >= 15 && spanX <= 16 && spanZ >= 15 && spanZ <= 16 && spanY >= 254) {
+        if ((minX & 15) == 0 && (minZ & 15) == 0 && spanX >= 15 && spanX <= 16 && spanZ >= 15 && spanZ <= 16 && spanY >= 254) {
             handleFullChunkRangeUpdate(minX, minZ, maxX, maxZ);
             return;
         }

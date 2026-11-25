@@ -67,11 +67,11 @@ public final class AureumConfig {
     public boolean enableAtmosphericFog = true;
     public boolean enableF3Overlay = true;
 
-    public boolean enableCtm = true;
-    public BetterGrassMode betterGrassMode = BetterGrassMode.OFF;
-    public boolean enableBetterSnow = false;
+    public volatile boolean enableCtm = true;
+    public volatile BetterGrassMode betterGrassMode = BetterGrassMode.OFF;
+    public volatile boolean enableBetterSnow = false;
     public boolean enableCustomSky = true;
-    public boolean enableCustomColormaps = true;
+    public volatile boolean enableCustomColormaps = true;
     public boolean enableCem = true;
     public boolean enableRandomEntities = true;
 
@@ -90,6 +90,7 @@ public final class AureumConfig {
     public boolean zoomScroll = true;
     public boolean zoomCinematic = true;
     public boolean zoomHideHand = true;
+    public boolean suppressReplacedModsNotice = false;
 
     public int meshingThreadsOverride = 0;
 
@@ -151,6 +152,7 @@ public final class AureumConfig {
         this.zoomScroll = def.zoomScroll;
         this.zoomCinematic = def.zoomCinematic;
         this.zoomHideHand = def.zoomHideHand;
+        this.suppressReplacedModsNotice = def.suppressReplacedModsNotice;
         this.meshingThreadsOverride = def.meshingThreadsOverride;
     }
 
@@ -272,6 +274,9 @@ public final class AureumConfig {
         zoomHideHand = forge.getBoolean(
                 "zoomHideHand", CAT_EXTRA, zoomHideHand,
                 "Hides the first-person hand/item while zooming.");
+        suppressReplacedModsNotice = forge.getBoolean(
+                "suppressReplacedModsNotice", CAT_EXTRA, suppressReplacedModsNotice,
+                "Suppresses the startup notice listing mods replaced by Aureum features.");
 
         enableCtm = forge.getBoolean(
                 "enableCtm", CAT_FEATURES, enableCtm,
@@ -328,6 +333,7 @@ public final class AureumConfig {
         forge.get(CAT_EXTRA, "zoomScroll", true).set(zoomScroll);
         forge.get(CAT_EXTRA, "zoomCinematic", true).set(zoomCinematic);
         forge.get(CAT_EXTRA, "zoomHideHand", true).set(zoomHideHand);
+        forge.get(CAT_EXTRA, "suppressReplacedModsNotice", false).set(suppressReplacedModsNotice);
 
         forge.get(CAT_FEATURES, "enableCtm", true).set(enableCtm);
         forge.get(CAT_FEATURES, "betterGrassMode", BetterGrassMode.OFF.name()).set(betterGrassMode.name());

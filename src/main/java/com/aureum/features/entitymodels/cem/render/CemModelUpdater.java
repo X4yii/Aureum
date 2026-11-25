@@ -120,12 +120,20 @@ public final class CemModelUpdater {
             Map<String, Integer> localVarSlots
     ) throws CemBindException {
         String lowerTarget = targetText.toLowerCase(Locale.ROOT);
+        if (lowerTarget.startsWith("render.")) {
+            CemExpressionCompiler.compile(exprText, symbolResolver);
+            return s -> {
+            };
+        }
         if (lowerTarget.startsWith("var.") || lowerTarget.startsWith("varb.")) {
             int slot = localVarSlots.computeIfAbsent(lowerTarget, k -> localVarSlots.size());
             boolean isBool = lowerTarget.startsWith("varb.");
             CemExpr expr = CemExpressionCompiler.compile(exprText, symbolResolver);
             return isBool
-                    ? s -> s.setLocalVar(slot, expr.eval(s) != 0.0 ? 1.0 : 0.0)
+                    ? s -> {
+                        double v = expr.eval(s);
+                        s.setLocalVar(slot, (v != 0.0 && !Double.isNaN(v)) ? 1.0 : 0.0);
+                    }
                     : s -> s.setLocalVar(slot, expr.eval(s));
         }
 

@@ -250,21 +250,6 @@ public final class RandomEntityRule {
         return skins[positive % skins.length];
     }
 
-    public static ResourceLocation resolveSkinLocation(ResourceLocation baseLoc, int skinIndex, String prefixRoot) {
-        if (skinIndex <= 1) {
-            return baseLoc;
-        }
-        String path = baseLoc.getPath();
-        String rel = path.startsWith("textures/entity/")
-                ? path.substring("textures/entity/".length())
-                : path;
-        int dot = rel.lastIndexOf('.');
-        String numbered = dot > 0
-                ? rel.substring(0, dot) + skinIndex + rel.substring(dot)
-                : rel + skinIndex + ".png";
-        return new ResourceLocation(baseLoc.getNamespace(), prefixRoot + numbered);
-    }
-
     private static long mix64(long z) {
         z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
         z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;

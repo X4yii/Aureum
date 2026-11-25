@@ -79,7 +79,8 @@ public abstract class MixinParticle {
     @Unique
     private static boolean isGpuInstancedParticle(Object self) {
         return AureumMod.getConfig().enableFastParticles
-                && FastParticleRenderer.isStandardParticleClass(self.getClass());
+                && FastParticleRenderer.isStandardParticleClass(self.getClass())
+                && FastParticleRenderer.getInstance().isAcceptingParticles();
     }
 
     @Unique

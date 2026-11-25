@@ -1,9 +1,12 @@
 package com.aureum.gui;
 
 import com.aureum.AureumMod;
+import com.aureum.compat.IncompatibleModRegistry;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraftforge.fml.common.Loader;
+
+import java.util.List;
 
 public final class AureumGuiOpener {
     private AureumGuiOpener() {
@@ -14,7 +17,7 @@ public final class AureumGuiOpener {
             return false;
         }
         try {
-            ScreenBridge.open(mc, parent);
+            ScreenBridge.openVideoSettings(mc, parent);
             return true;
         } catch (Throwable t) {
             AureumMod.LOGGER.error("Failed to open Aureum video settings screen", t);
@@ -22,9 +25,32 @@ public final class AureumGuiOpener {
         }
     }
 
+    public static GuiScreen createCompatibilityScreen(
+            GuiScreen parent,
+            List<IncompatibleModRegistry.IncompatibleEntry> incompatible,
+            List<IncompatibleModRegistry.IncompatibleEntry> replaced
+    ) {
+        try {
+            if (!Loader.isModLoaded("x4ui")) {
+                return null;
+            }
+            return ScreenBridge.createCompatibilityScreen(parent, incompatible, replaced);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static final class ScreenBridge {
-        static void open(Minecraft mc, GuiScreen parent) {
+        static void openVideoSettings(Minecraft mc, GuiScreen parent) {
             mc.displayGuiScreen(new AureumVideoSettingsScreen(parent));
+        }
+
+        static GuiScreen createCompatibilityScreen(
+                GuiScreen parent,
+                List<IncompatibleModRegistry.IncompatibleEntry> incompatible,
+                List<IncompatibleModRegistry.IncompatibleEntry> replaced
+        ) {
+            return new CompatibilityScreen(parent, incompatible, replaced);
         }
     }
 }

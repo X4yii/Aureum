@@ -49,9 +49,15 @@ public final class CustomSkyRenderer implements IResourceManagerReloadListener {
     @Override
     public void onResourceManagerReload(IResourceManager resourceManager) {
         Int2ObjectOpenHashMap<List<CustomSkyLayer>> map = new Int2ObjectOpenHashMap<>();
+        java.util.Set<String> domains = resourceManager.getResourceDomains();
+        if (domains == null || domains.isEmpty()) {
+            domains = java.util.Collections.singleton("minecraft");
+        }
         List<ResourceLocation> propFiles = new ArrayList<>();
-        for (String prefix : SKY_PREFIXES) {
-            propFiles.addAll(ResourcePackScanner.findResources("minecraft", prefix, ".properties"));
+        for (String domain : domains) {
+            for (String prefix : SKY_PREFIXES) {
+                propFiles.addAll(ResourcePackScanner.findResources(domain, prefix, ".properties"));
+            }
         }
         int loaded = 0;
         for (ResourceLocation loc : propFiles) {
@@ -190,10 +196,10 @@ public final class CustomSkyRenderer implements IResourceManagerReloadListener {
         IntBuffer ib = MemoryUtil.memAllocInt(INDEX_COUNT);
         try {
             putQuad(vb, -r, -r, -r, -r, -r, r, r, -r, r, r, -r, -r, u0, v0, u1, v1);
-            putQuad(vb, -r, r, r, -r, r, -r, r, r, -r, r, r, r, u1, v0, u2, v1);
-            putQuad(vb, -r, r, -r, -r, -r, -r, r, -r, -r, r, r, -r, u2, v0, u3, v1);
-            putQuad(vb, r, r, -r, r, -r, -r, r, -r, r, r, r, r, u0, v1, u1, v2);
-            putQuad(vb, r, r, r, r, -r, r, -r, -r, r, -r, r, r, u1, v1, u2, v2);
+            putQuad(vb, -r, r, -r, -r, -r, -r, r, -r, -r, r, r, -r, u1, v0, u2, v1);
+            putQuad(vb, r, r, r, r, -r, r, -r, -r, r, -r, r, r, u2, v0, u3, v1);
+            putQuad(vb, -r, r, r, -r, r, -r, r, r, -r, r, r, r, u0, v1, u1, v2);
+            putQuad(vb, r, r, -r, r, -r, -r, r, -r, r, r, r, r, u1, v1, u2, v2);
             putQuad(vb, -r, r, r, -r, -r, r, -r, -r, -r, -r, r, -r, u2, v1, u3, v2);
             vb.flip();
 

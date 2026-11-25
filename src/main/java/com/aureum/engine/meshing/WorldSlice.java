@@ -253,7 +253,7 @@ public final class WorldSlice implements IBlockAccess {
                         blockStates[idx] = air;
                         tileEntityFlags[idx] = false;
                         blockLight[idx] = 0;
-                        skyLight[idx] = defaultSky;
+                        skyLight[idx] = wy < 0 ? 0 : defaultSky;
                         continue;
                     }
                     int wx = baseX + lx;
@@ -393,8 +393,10 @@ public final class WorldSlice implements IBlockAccess {
             if (map == null) {
                 map = new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap(4);
             }
-            int custom = com.aureum.features.colormaps.CustomColormapManager.getInstance()
-                    .resolveBlockColor(extState, biome, pos.getY());
+            int custom = ti == 0
+                    ? com.aureum.features.colormaps.CustomColormapManager.getInstance()
+                            .resolveBlockColor(extState, biome, pos.getX(), pos.getY(), pos.getZ())
+                    : -1;
             if (custom >= 0) {
                 map.put(ti, custom & 0xFFFFFF);
             } else if (blockColors != null) {

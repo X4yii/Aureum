@@ -69,16 +69,4 @@ public abstract class MixinRenderLivingBase<T extends EntityLivingBase> {
             CemRenderContext.popAdHoc();
         }
     }
-
-    @Inject(method = "setBrightness", at = @At("RETURN"), require = 0)
-    private void aureum$onSetBrightness(T entity, float partialTicks, boolean combineTextures, CallbackInfoReturnable<Boolean> cir) {
-        if (Boolean.TRUE.equals(cir.getReturnValue())) {
-            CemRenderContext.setHurtOverlayActive(true);
-        }
-    }
-
-    @Inject(method = "unsetBrightness", at = @At("HEAD"), require = 0)
-    private void aureum$onUnsetBrightness(CallbackInfo ci) {
-        CemRenderContext.setHurtOverlayActive(false);
-    }
 }

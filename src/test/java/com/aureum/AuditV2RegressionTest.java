@@ -55,13 +55,14 @@ class AuditV2RegressionTest {
                 cam,
                 allVisibleFrustum,
                 2,
-                (cx, sy, cz) -> (sy == 4) ? originMask : SectionVisibility.ALL_VISIBLE,
+                (cx, sy, cz) -> (sy == 5) ? originMask : SectionVisibility.ALL_VISIBLE,
                 (cx, sy, cz, facingMask) -> visited.add(SectionPosKey.packKey(cx, sy, cz)),
                 true
         );
         assertTrue(visited.contains(SectionPosKey.packKey(0, 4, 0)));
         assertTrue(visited.contains(SectionPosKey.packKey(0, 4, -1)));
-        assertFalse(visited.contains(SectionPosKey.packKey(0, 5, 0)));
+        assertTrue(visited.contains(SectionPosKey.packKey(0, 5, 0)));
+        assertFalse(visited.contains(SectionPosKey.packKey(0, 6, 0)));
     }
 
     @Test

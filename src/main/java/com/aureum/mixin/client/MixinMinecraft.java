@@ -5,6 +5,8 @@ import com.aureum.core.DynamicFpsController;
 import com.aureum.engine.pipeline.immediate.ImmediateBufferBuilder;
 import com.aureum.features.customsky.CustomSkyRenderer;
 import com.aureum.gui.AureumGuiOpener;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.GuiVideoSettings;
@@ -50,20 +52,21 @@ public abstract class MixinMinecraft {
         ImmediateBufferBuilder.getInstance().endFrame();
     }
 
-    @Inject(method = "refreshResources", at = @At("HEAD"), require = 0)
-    private void aureum$beforeRefreshResources(CallbackInfo ci) {
+    @WrapMethod(method = "refreshResources", require = 0)
+    private void aureum$wrapRefreshResources(Operation<Void> original) {
         com.aureum.engine.AureumWorldRenderer.getInstance().pauseMeshingForResourceReload();
-    }
-
-    @Inject(method = "refreshResources", at = @At("RETURN"), require = 0)
-    private void aureum$afterRefreshResources(CallbackInfo ci) {
-        com.aureum.engine.AureumWorldRenderer.getInstance().resumeAfterResourceReload();
+        try {
+            original.call();
+        } finally {
+            com.aureum.engine.AureumWorldRenderer.getInstance().resumeAfterResourceReload();
+        }
     }
 
     @Inject(method = "shutdownMinecraftApplet", at = @At("HEAD"), require = 0)
     private void aureum$destroyImmediateBuffer(CallbackInfo ci) {
         com.aureum.features.zoom.ZoomController.getInstance().restoreOnShutdown((Minecraft) (Object) this);
         com.aureum.engine.AureumWorldRenderer.getInstance().shutdown();
+        com.aureum.features.entitymodels.cem.CemRegistry.getInstance().shutdown();
         ImmediateBufferBuilder.getInstance().destroy();
         CustomSkyRenderer.getInstance().destroy();
         AureumMod.closeOffHeapArenaManager();

@@ -86,14 +86,15 @@ public final class CustomColormap {
         if (biomeId < 0 || biomeId >= width) {
             return defaultColor;
         }
-        int adjustedY = y - yOffset;
+        long adjustedY = (long) y - (long) yOffset;
         if (yVariance > 0) {
             int h = x * 374761393 + y * 668265263 + z * 2147483647;
             h = (h ^ (h >>> 13)) * 1274126177;
-            int offset = Math.floorMod(h ^ (h >>> 16), yVariance * 2 + 1) - yVariance;
+            long span = (long) yVariance * 2L + 1L;
+            long offset = Math.floorMod((long) (h ^ (h >>> 16)), span) - (long) yVariance;
             adjustedY += offset;
         }
-        int py = Math.max(0, Math.min(height - 1, adjustedY));
+        int py = (int) Math.max(0L, Math.min((long) (height - 1), adjustedY));
         int argb = pixels[py * width + biomeId];
         if (hasAlphaChannel && (argb >>> 24) == 0) {
             return defaultColor;

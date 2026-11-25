@@ -12,7 +12,6 @@ public final class FrameTimeTracker {
     private int sampleCount = 0;
     private long lastFrameNs = System.nanoTime();
     private long lastFrameDtNs = 16_666_667L;
-    private long lastRecordedFrameId = -1L;
 
     private int avgFps = 0;
     private int fps1Low = 0;
@@ -26,14 +25,6 @@ public final class FrameTimeTracker {
 
     public static FrameTimeTracker getInstance() {
         return INSTANCE;
-    }
-
-    public void recordFrameOnce(long frameId) {
-        if (frameId == lastRecordedFrameId) {
-            return;
-        }
-        lastRecordedFrameId = frameId;
-        recordFrame();
     }
 
     public void recordFrame() {

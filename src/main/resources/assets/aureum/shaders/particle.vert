@@ -135,7 +135,7 @@ void main() {
             float fogDist = length(pos);
             float t = clamp((fogDist - uFogStart) / (uFogEnd - uFogStart), 0.0, 1.0);
             if (uFogDensity > 0.0 && abs(uFogDensity - 1.0) > 1e-4) {
-                fogFactor = pow(clamp(1.0 - smoothstep(0.0, 1.0, t), 0.0, 1.0), uFogDensity);
+                fogFactor = t >= 1.0 ? 0.0 : pow(max(1e-6, 1.0 - smoothstep(0.0, 1.0, t)), uFogDensity);
             } else {
                 fogFactor = 1.0 - t;
             }

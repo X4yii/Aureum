@@ -91,11 +91,15 @@ public final class RandomEntitiesParser {
             return null;
         }
         String s = raw.trim();
-        if (s.startsWith("regex:")) {
-            return Pattern.compile(s.substring(6));
-        }
-        if (s.startsWith("iregex:")) {
-            return Pattern.compile(s.substring(7), Pattern.CASE_INSENSITIVE);
+        try {
+            if (s.startsWith("regex:")) {
+                return Pattern.compile(s.substring(6));
+            }
+            if (s.startsWith("iregex:")) {
+                return Pattern.compile(s.substring(7), Pattern.CASE_INSENSITIVE);
+            }
+        } catch (java.util.regex.PatternSyntaxException ignored) {
+            return null;
         }
         boolean ci = s.startsWith("ipattern:");
         if (ci) {

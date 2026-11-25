@@ -125,15 +125,23 @@ final class RegionStorageManager {
         long regionKey = RenderRegion.packRegionKey(chunkX, sectionY, chunkZ);
         long sectionKey = SectionPosKey.packKey(chunkX, sectionY, chunkZ);
 
+        int totalVerts = 0;
         if (mesh.passes != null) {
             for (ChunkRenderBackend.PassMeshData pm : mesh.passes) {
                 if (pm != null && pm.totalVertices > 0) {
+                    totalVerts += pm.totalVertices;
                     sharedIbo.ensureCapacity(pm.totalVertices / 4);
                 }
             }
         }
 
         RenderRegion region = regions.get(regionKey);
+        if (totalVerts == 0) {
+            if (region != null) {
+                removeSection(chunkX, sectionY, chunkZ, deferFrameId);
+            }
+            return;
+        }
         if (region == null) {
             region = RenderRegion.create(
                     Math.floorDiv(chunkX, EngineConstants.REGION_SIZE_X),
@@ -170,6 +178,9 @@ final class RegionStorageManager {
         long sectionKey = SectionPosKey.packKey(chunkX, sectionY, chunkZ);
         boolean removed = region.removeSection(sectionKey, deferFrameId);
         if (removed) {
+            if (visibleSectionCount > 0) {
+                visibleSectionCount--;
+            }
             if (region.visibleCount == 0) {
                 visibleRegions.remove(region);
             }
@@ -216,9 +227,13 @@ final class RegionStorageManager {
             if (frameCmp != 0) {
                 return Long.compare(a.lastUsedFrame, b.lastUsedFrame);
             }
-            int da = (a.regionX - camRx) * (a.regionX - camRx) + (a.regionZ - camRz) * (a.regionZ - camRz);
-            int db = (b.regionX - camRx) * (b.regionX - camRx) + (b.regionZ - camRz) * (b.regionZ - camRz);
-            return Integer.compare(db, da);
+            long dxA = (long) a.regionX - camRx;
+            long dzA = (long) a.regionZ - camRz;
+            long dxB = (long) b.regionX - camRx;
+            long dzB = (long) b.regionZ - camRz;
+            long da = dxA * dxA + dzA * dzA;
+            long db = dxB * dxB + dzB * dzB;
+            return Long.compare(db, da);
         });
 
         for (RenderRegion r : candidates) {

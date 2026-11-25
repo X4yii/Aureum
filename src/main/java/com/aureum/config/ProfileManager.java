@@ -41,18 +41,14 @@ public final class ProfileManager {
             case HIGH_THROUGHPUT -> 3072;
         };
 
-        int dynamicLights = Math.min(config.maxDynamicLights, switch (selected) {
-            case ULTRA_LITE -> 16;
-            case BALANCED -> 32;
-            case HIGH_THROUGHPUT -> 64;
-        });
+        int dynamicLights = Math.max(0, Math.min(64, config.maxDynamicLights));
 
         return new ResolvedProfile(
                 selected,
                 threads,
                 vramBudgetMb,
                 dynamicLights,
-                hw.supportsModernMdiBackend()
+                config.enableChunkRenderer && hw.supportsModernMdiBackend()
         );
     }
 

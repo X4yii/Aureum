@@ -96,6 +96,17 @@ public final class AureumWorldRenderer {
         return lifecycleState == LifecycleState.ACTIVE || lifecycleState == LifecycleState.RELOADING_RESOURCES;
     }
 
+    public boolean isReloadingResources() {
+        return lifecycleState == LifecycleState.RELOADING_RESOURCES;
+    }
+
+    public void resetCircuitBreakerAndReload() {
+        if (lifecycleState == LifecycleState.CIRCUIT_BREAKER_TRIPPED) {
+            lifecycleState = LifecycleState.INACTIVE;
+        }
+        onReloadRenderers();
+    }
+
     public boolean hasNoChunkUpdates() {
         return meshingPipeline == null || meshingPipeline.getPendingTaskCount() == 0;
     }
@@ -277,6 +288,9 @@ public final class AureumWorldRenderer {
         ParticleCullingManager.beginFrame();
         FastParticleRenderer.getInstance().beginFrame();
         fogCapturedThisFrame = false;
+        if (backend.isFrameOpen()) {
+            backend.finishFrame();
+        }
         backend.prepareFrame(lastCamera);
         if (!backend.isFrameOpen()) {
             return;
@@ -601,5 +615,6 @@ public final class AureumWorldRenderer {
         activeWorld = null;
         lastCamera = null;
         lastRealCamera = null;
+        com.aureum.api.AureumTelemetryApi.publishInactive();
     }
 }

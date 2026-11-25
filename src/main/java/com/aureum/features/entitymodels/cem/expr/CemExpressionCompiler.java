@@ -264,6 +264,9 @@ public final class CemExpressionCompiler {
             if (lower.startsWith("var.") || lower.startsWith("varb.")) {
                 return resolver.resolveLocalVar(lower);
             }
+            if (lower.startsWith("render.")) {
+                return CemExpr.constant(0.0);
+            }
             int dot = name.lastIndexOf('.');
             if (dot > 0 && dot < name.length() - 1) {
                 String partPath = name.substring(0, dot);

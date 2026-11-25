@@ -57,10 +57,10 @@ public final class CustomSkyParser {
         int weatherMask = parseWeather(props.getProperty("weather"));
         Set<String> biomes = parseTokenSet(props.getProperty("biomes"));
 
-        int minH = tryParseInt(props.getProperty("minHeight"), 0);
-        int maxH = tryParseInt(props.getProperty("maxHeight"), 255);
-        int daysLoop = Math.max(1, tryParseInt(props.getProperty("daysLoop"), 8));
-        int daysMask = parseDaysMask(props.getProperty("days"));
+        int minH = com.aureum.features.common.OptiFineParserUtils.tryParseInt(props.getProperty("minHeight"), 0);
+        int maxH = com.aureum.features.common.OptiFineParserUtils.tryParseInt(props.getProperty("maxHeight"), 255);
+        int daysLoop = Math.max(1, com.aureum.features.common.OptiFineParserUtils.tryParseInt(props.getProperty("daysLoop"), 8));
+        long daysMask = parseDaysMask(props.getProperty("days"));
 
         return new CustomSkyLayer(
                 source,
@@ -143,25 +143,25 @@ public final class CustomSkyParser {
         return mask == 0 ? CustomSkyLayer.WEATHER_CLEAR : mask;
     }
 
-    private static int parseDaysMask(String raw) {
+    private static long parseDaysMask(String raw) {
         if (raw == null || raw.isBlank()) {
-            return 0;
+            return 0L;
         }
-        int mask = 0;
+        long mask = 0L;
         for (String token : raw.trim().split("\\s+")) {
             int dash = token.indexOf('-');
             if (dash > 0 && dash < token.length() - 1) {
-                int s = tryParseInt(token.substring(0, dash), -1);
-                int e = tryParseInt(token.substring(dash + 1), -1);
+                int s = com.aureum.features.common.OptiFineParserUtils.tryParseInt(token.substring(0, dash), -1);
+                int e = com.aureum.features.common.OptiFineParserUtils.tryParseInt(token.substring(dash + 1), -1);
                 if (s >= 0 && e >= s) {
-                    for (int d = s; d <= Math.min(30, e); d++) {
-                        mask |= (1 << d);
+                    for (int d = s; d <= Math.min(62, e); d++) {
+                        mask |= (1L << d);
                     }
                 }
             } else {
-                int d = tryParseInt(token, -1);
-                if (d >= 0 && d <= 30) {
-                    mask |= (1 << d);
+                int d = com.aureum.features.common.OptiFineParserUtils.tryParseInt(token, -1);
+                if (d >= 0 && d <= 62) {
+                    mask |= (1L << d);
                 }
             }
         }
@@ -169,37 +169,14 @@ public final class CustomSkyParser {
     }
 
     private static Set<String> parseTokenSet(String raw) {
-        Set<String> set = new LinkedHashSet<>();
-        if (raw == null || raw.isBlank()) {
-            return set;
-        }
-        for (String token : raw.trim().split("\\s+")) {
-            if (!token.isEmpty()) {
-                set.add(token.toLowerCase(Locale.ROOT));
-            }
-        }
-        return set;
+        return com.aureum.features.common.OptiFineParserUtils.parseTokenSet(raw);
     }
 
     private static int tryParseInt(String s, int fallback) {
-        if (s == null || s.isBlank()) {
-            return fallback;
-        }
-        try {
-            return Integer.parseInt(s.trim());
-        } catch (NumberFormatException ignored) {
-            return fallback;
-        }
+        return com.aureum.features.common.OptiFineParserUtils.tryParseInt(s, fallback);
     }
 
     private static float tryParseFloat(String s, float fallback) {
-        if (s == null || s.isBlank()) {
-            return fallback;
-        }
-        try {
-            return Float.parseFloat(s.trim());
-        } catch (NumberFormatException ignored) {
-            return fallback;
-        }
+        return com.aureum.features.common.OptiFineParserUtils.tryParseFloat(s, fallback);
     }
 }

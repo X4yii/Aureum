@@ -117,11 +117,11 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
         window.addChild(this.contentScroll);
 
         GuiPanel footer = GuiPanel.row(6);
-        GuiButton resetBtn = new GuiButton(0, 0, 62, 18, "Reset", this::resetAureumDefaults);
-        GuiButton reloadBtn = new GuiButton(0, 0, 62, 18, "Reload", () -> {
+        GuiButton resetBtn = new GuiButton(0, 0, 62, 18, net.minecraft.client.resources.I18n.format("aureum.gui.reset"), this::resetAureumDefaults);
+        GuiButton reloadBtn = new GuiButton(0, 0, 62, 18, net.minecraft.client.resources.I18n.format("aureum.gui.reload"), () -> {
             AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
-            if (renderer.isActive()) {
-                renderer.onReloadRenderers();
+            if (renderer.isActive() || renderer.isCircuitBreakerTripped()) {
+                renderer.resetCircuitBreakerAndReload();
             } else if (this.mc != null && this.mc.renderGlobal != null) {
                 this.mc.renderGlobal.loadRenderers();
             }
@@ -129,7 +129,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
         footer.addChild(resetBtn);
         footer.addChild(reloadBtn);
         footer.addChild(GuiPanel.spacer());
-        GuiButton doneBtn = new GuiButton(0, 0, 76, 18, "Done", this::closeScreen)
+        GuiButton doneBtn = new GuiButton(0, 0, 76, 18, net.minecraft.client.resources.I18n.format("aureum.gui.done"), this::closeScreen)
                 .withVariant(GuiButton.Variant.PRIMARY);
         footer.addChild(doneBtn);
         window.addChild(footer);
@@ -398,7 +398,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
                     VideoHotReloadCoordinator.applyEngineRestart("Chunk Renderer");
                 });
 
-        int maxCores = Math.max(2, Runtime.getRuntime().availableProcessors());
+        int maxCores = Math.min(AureumConfig.MAX_MESHING_THREADS, Math.max(2, Runtime.getRuntime().availableProcessors()));
         addIntSlider(Category.ENGINE, "Core Engine", "Meshing Threads", "Async chunk meshing worker count (0 = Auto).",
                 0, maxCores, 1, () -> Math.min(maxCores, cfg.meshingThreadsOverride),
                 v -> v == 0 ? "Auto" : v + "t",

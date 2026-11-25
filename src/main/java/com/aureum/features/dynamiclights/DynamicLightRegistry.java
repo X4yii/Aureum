@@ -38,6 +38,18 @@ public final class DynamicLightRegistry {
         registerEntityProvider(EntityTNTPrimed.class, e -> 10);
         registerEntityProvider(EntityCreeper.class, e -> ((EntityCreeper) e).getCreeperState() > 0 ? 8 : 0);
         registerEntityProvider(EntityXPOrb.class, e -> 4);
+        registerEntityProvider(net.minecraft.entity.projectile.EntityFireball.class, e -> 15);
+        registerEntityProvider(net.minecraft.entity.item.EntityFireworkRocket.class, e -> 10);
+        registerEntityProvider(net.minecraft.entity.projectile.EntitySpectralArrow.class, e -> 10);
+        registerEntityProvider(net.minecraft.entity.projectile.EntityShulkerBullet.class, e -> 8);
+        registerEntityProvider(net.minecraft.entity.monster.EntityEnderman.class, e -> {
+            var held = e.getHeldBlockState();
+            return held != null ? Math.max(0, Math.min(15, held.getLightValue())) : 0;
+        });
+        registerEntityProvider(net.minecraft.entity.item.EntityFallingBlock.class, e -> {
+            var blockState = e.getBlock();
+            return blockState != null ? Math.max(0, Math.min(15, blockState.getLightValue())) : 0;
+        });
     }
 
     private static ClassValue<ToIntFunction<Entity>> createEntityClassValue() {
@@ -96,12 +108,13 @@ public final class DynamicLightRegistry {
 
     public static int getEntityLightLevel(Entity entity) {
         int level = entity.isBurning() ? 15 : 0;
+        boolean submerged = entity.isInWater();
 
         if (entity instanceof EntityLivingBase living) {
-            level = Math.max(level, getItemLightLevel(living.getHeldItemMainhand()));
-            level = Math.max(level, getItemLightLevel(living.getHeldItemOffhand()));
+            level = Math.max(level, getHeldItemLight(living.getHeldItemMainhand(), submerged));
+            level = Math.max(level, getHeldItemLight(living.getHeldItemOffhand(), submerged));
         } else if (entity instanceof EntityItem itemEntity) {
-            level = Math.max(level, getItemLightLevel(itemEntity.getItem()));
+            level = Math.max(level, getHeldItemLight(itemEntity.getItem(), submerged));
         }
 
         ToIntFunction<Entity> provider = resolvedEntityProviders.get(entity.getClass());
@@ -111,8 +124,27 @@ public final class DynamicLightRegistry {
         return level;
     }
 
-    public static boolean hasEntityLightProvider(Class<?> entityClass) {
-        return entityClass != null && resolvedEntityProviders.get(entityClass) != NO_LIGHT;
+    private static int getHeldItemLight(ItemStack stack, boolean submerged) {
+        if (stack == null || stack.isEmpty()) {
+            return 0;
+        }
+        if (submerged && isExtinguishedInWater(stack.getItem())) {
+            return 0;
+        }
+        return getItemLightLevel(stack);
+    }
+
+    private static boolean isExtinguishedInWater(Item item) {
+        if (item == Items.BLAZE_ROD || item == Items.BLAZE_POWDER) {
+            return true;
+        }
+        if (item instanceof ItemBlock ib) {
+            Block b = ib.getBlock();
+            return b == net.minecraft.init.Blocks.TORCH
+                    || b == net.minecraft.init.Blocks.REDSTONE_TORCH
+                    || b == net.minecraft.init.Blocks.LIT_PUMPKIN;
+        }
+        return false;
     }
 
     public static int getItemLightLevel(ItemStack stack) {
@@ -121,7 +153,7 @@ public final class DynamicLightRegistry {
         }
         ensureItemDefaults();
         Item item = stack.getItem();
-        if (!stack.hasCapability(CapabilityFluidHandler.FLUID_HANDLER_ITEM_CAPABILITY, null)) {
+        if (!item.isDamageable() && !stack.hasCapability(CapabilityFluidHandler.FLUID_HANDLER_ITEM_CAPABILITY, null)) {
             int meta = stack.getMetadata();
             synchronized (ITEM_LIGHT_CACHE) {
                 Int2IntOpenHashMap byMeta = ITEM_LIGHT_CACHE.get(item);

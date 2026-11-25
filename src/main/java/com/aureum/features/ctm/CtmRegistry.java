@@ -126,31 +126,37 @@ public final class CtmRegistry {
         java.util.Set<String> packMatchedTiles = new java.util.HashSet<>();
 
         if (AureumMod.getConfig().enableCtm) {
-            for (String prefix : CTM_PREFIXES) {
-                List<ResourceLocation> propFiles = ResourcePackScanner.findResources("minecraft", prefix, ".properties");
-                for (ResourceLocation propLoc : propFiles) {
-                    try (IResource res = rm.getResource(propLoc); InputStream is = res.getInputStream()) {
-                        CtmRule parsed = CtmParser.parse(propLoc, is);
-                        if (parsed == null) {
-                            continue;
-                        }
-                        TextureAtlasSprite[] sprites;
-                        if (parsed.method == CtmMethod.CTM_COMPACT && parsed.tileLocations.length >= 5) {
-                            sprites = registerCompactSprites(map, propLoc, parsed.tileLocations);
-                        } else {
-                            sprites = new TextureAtlasSprite[parsed.tileLocations.length];
-                            for (int i = 0; i < parsed.tileLocations.length; i++) {
-                                ResourceLocation tileLoc = parsed.tileLocations[i];
-                                if (tileLoc != null) {
-                                    sprites[i] = registerTileSprite(map, tileLoc);
+            java.util.Set<String> domains = rm.getResourceDomains();
+            if (domains == null || domains.isEmpty()) {
+                domains = Collections.singleton("minecraft");
+            }
+            for (String domain : domains) {
+                for (String prefix : CTM_PREFIXES) {
+                    List<ResourceLocation> propFiles = ResourcePackScanner.findResources(domain, prefix, ".properties");
+                    for (ResourceLocation propLoc : propFiles) {
+                        try (IResource res = rm.getResource(propLoc); InputStream is = res.getInputStream()) {
+                            CtmRule parsed = CtmParser.parse(propLoc, is);
+                            if (parsed == null) {
+                                continue;
+                            }
+                            TextureAtlasSprite[] sprites;
+                            if (parsed.method == CtmMethod.CTM_COMPACT && parsed.tileLocations.length >= 5) {
+                                sprites = registerCompactSprites(map, propLoc, parsed.tileLocations);
+                            } else {
+                                sprites = new TextureAtlasSprite[parsed.tileLocations.length];
+                                for (int i = 0; i < parsed.tileLocations.length; i++) {
+                                    ResourceLocation tileLoc = parsed.tileLocations[i];
+                                    if (tileLoc != null) {
+                                        sprites[i] = registerTileSprite(map, tileLoc);
+                                    }
                                 }
                             }
+                            CtmRule resolved = parsed.withResolvedSprites(sprites);
+                            loadedRules.add(resolved);
+                            indexRule(resolved, byBlock, byTile, packMatchedTiles);
+                        } catch (IOException | RuntimeException e) {
+                            AureumMod.LOGGER.warn("Skipping invalid CTM rule {}: {}", propLoc, e.getMessage());
                         }
-                        CtmRule resolved = parsed.withResolvedSprites(sprites);
-                        loadedRules.add(resolved);
-                        indexRule(resolved, byBlock, byTile, packMatchedTiles);
-                    } catch (IOException | RuntimeException e) {
-                        AureumMod.LOGGER.warn("Skipping invalid CTM rule {}: {}", propLoc, e.getMessage());
                     }
                 }
             }
@@ -167,7 +173,8 @@ public final class CtmRegistry {
     @SubscribeEvent
     public void onTextureStitchPost(TextureStitchEvent.Post event) {
         TextureMap map = event.getMap();
-        if (map == null || !"textures".equals(map.getBasePath())) {
+        if (map == null || (!TextureMap.LOCATION_BLOCKS_TEXTURE.getPath().equals(map.getBasePath())
+                && !"textures".equals(map.getBasePath()))) {
             return;
         }
         CtmSnapshot next = pendingSnapshot;

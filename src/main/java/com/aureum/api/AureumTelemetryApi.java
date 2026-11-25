@@ -6,6 +6,7 @@ import com.aureum.config.ProfileManager;
 import com.aureum.engine.AureumWorldRenderer;
 import com.aureum.engine.backend.ChunkRenderBackend;
 
+@AureumExperimentalApi
 public final class AureumTelemetryApi {
     public record TelemetrySnapshot(
             boolean active,
@@ -26,7 +27,12 @@ public final class AureumTelemetryApi {
             String dynamicLightMode,
             int activeDynamicLights
     ) {
+        public static final TelemetrySnapshot INACTIVE = new TelemetrySnapshot(
+                false, "Fallback", "UNKNOWN", 0, 0, 0L, 0, 0, 0, 0, 0L, 0L, 0, 0, 0, "OFF", 0
+        );
     }
+
+    private static volatile TelemetrySnapshot latestPublished = TelemetrySnapshot.INACTIVE;
 
     private AureumTelemetryApi() {
     }
@@ -35,7 +41,23 @@ public final class AureumTelemetryApi {
         return AureumWorldRenderer.getInstance().isActive();
     }
 
+    public static void publishOnRenderThread() {
+        latestPublished = captureLive();
+    }
+
+    public static void publishInactive() {
+        latestPublished = TelemetrySnapshot.INACTIVE;
+    }
+
     public static TelemetrySnapshot capture() {
+        TelemetrySnapshot snap = latestPublished;
+        if (snap != null && (snap.active() || !AureumWorldRenderer.getInstance().isActive())) {
+            return snap;
+        }
+        return captureLive();
+    }
+
+    private static TelemetrySnapshot captureLive() {
         AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
         boolean active = renderer.isActive();
         ChunkRenderBackend.BackendStats stats = renderer.getBackendStats();

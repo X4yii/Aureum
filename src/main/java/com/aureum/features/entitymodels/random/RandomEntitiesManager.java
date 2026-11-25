@@ -21,7 +21,7 @@ import java.util.Map;
 
 public final class RandomEntitiesManager implements IResourceManagerReloadListener {
     private static final RandomEntitiesManager INSTANCE = new RandomEntitiesManager();
-    private static final String[] MOB_PREFIXES = {"mcpatcher/mob/", "optifine/random/entity/"};
+    private static final String[] MOB_PREFIXES = {"mcpatcher/mob/", "optifine/mob/", "optifine/random/entity/"};
     private static final int MAX_CACHED_ENTITIES = 4096;
 
     private record SpawnInfo(Biome biome, int y) {

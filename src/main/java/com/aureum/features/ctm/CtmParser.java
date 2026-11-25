@@ -157,6 +157,9 @@ public final class CtmParser {
                 continue;
             }
             String[] parts = token.split(":");
+            if (parts.length == 0 || parts[0].isEmpty()) {
+                continue;
+            }
             int idx = 0;
             String blockKey;
             int id = -1;
@@ -224,9 +227,11 @@ public final class CtmParser {
                 clean = clean.substring("textures/".length());
             }
             out.add(clean);
-            int slash = clean.lastIndexOf('/');
-            if (slash >= 0 && slash + 1 < clean.length()) {
-                out.add(clean.substring(slash + 1));
+            if (clean.indexOf(':') < 0) {
+                int slash = clean.lastIndexOf('/');
+                if (slash >= 0 && slash + 1 < clean.length()) {
+                    out.add(clean.substring(slash + 1));
+                }
             }
         }
         return out;

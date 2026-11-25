@@ -136,6 +136,8 @@ public final class EntityPassRenderer {
             enqueuedEntities.clear();
             entityBatchRenderer.beginPass();
 
+            var budgetProvider = com.aureum.api.spi.AureumSpiRegistry.getEntityRenderBudgetProvider();
+            boolean hasBudgetProvider = budgetProvider != com.aureum.api.spi.IEntityRenderBudgetProvider.NO_OP;
             var provider = world.getChunkProvider();
             var colIt = Long2IntMaps.fastIterator(visibleColumnMasks);
             while (colIt.hasNext()) {
@@ -158,6 +160,9 @@ public final class EntityPassRenderer {
                         continue;
                     }
                     for (Entity entity : lists[sy]) {
+                        if (hasBudgetProvider && entity != viewEntity && budgetProvider.isEntitySleeping(entity.getEntityId())) {
+                            continue;
+                        }
                         tryEnqueueEntity(entity, viewEntity, mc, renderManager, camera, camX, camY, camZ,
                                 pass, thirdPersonOrSleeping, checkOutlines, spectatorOutlines);
                     }

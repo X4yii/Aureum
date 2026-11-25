@@ -107,7 +107,7 @@ public final class CemFunctionLibrary {
                 }
                 yield s -> s.smooth((int) Math.round(args.get(0).eval(s)), args.get(1).eval(s), 1.0, 1.0);
             }
-            case "if" -> {
+            case "if", "ifb" -> {
                 requireArity(fn, n, 3, 64);
                 if ((n & 1) == 0) {
                     throw new CemBindException("Function 'if' requires an odd number of arguments");

@@ -33,7 +33,7 @@ public final class RenderRegion {
 
     private final SharedIndexBuffer sharedIbo;
     private final boolean useDsa;
-    private final int vaoId;
+    private int vaoId;
     private int vboId;
     private final RegionVramAllocator allocator;
     private final Long2ObjectOpenHashMap<SectionSlot> sections = new Long2ObjectOpenHashMap<>(64);
@@ -371,6 +371,7 @@ public final class RenderRegion {
         resetVisible();
         if (vaoId != 0) {
             GL30.glDeleteVertexArrays(vaoId);
+            vaoId = 0;
         }
         if (vboId != 0) {
             GL15.glDeleteBuffers(vboId);

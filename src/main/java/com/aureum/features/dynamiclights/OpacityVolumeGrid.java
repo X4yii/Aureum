@@ -156,10 +156,6 @@ public final class OpacityVolumeGrid {
         this.valid = true;
     }
 
-    public boolean isOccluded(double x0, double y0, double z0, double x1, double y1, double z1) {
-        return computeRayOpacityAttenuation(x0, y0, z0, x1, y1, z1) >= SOLID_OPACITY;
-    }
-
     public int computeRayOpacityAttenuation(double x0, double y0, double z0, double x1, double y1, double z1) {
         if (!valid) {
             return 0;

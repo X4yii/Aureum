@@ -3,6 +3,7 @@ package com.aureum.mixin.client;
 import com.aureum.core.particle.ParticleCullingManager;
 import com.aureum.engine.AureumWorldRenderer;
 import com.aureum.engine.pipeline.particle.FastParticleRenderer;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.client.particle.Particle;
@@ -16,10 +17,16 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ParticleManager.class)
 public abstract class MixinParticleManager {
-    @Inject(method = "renderParticles", at = @At("HEAD"), require = 0)
-    private void aureum$beginParticles(Entity entityIn, float partialTicks, CallbackInfo ci) {
-        AureumWorldRenderer.getInstance().setRenderingParticles(true);
+    @WrapMethod(method = "renderParticles", require = 0)
+    private void aureum$wrapRenderParticles(Entity entityIn, float partialTicks, Operation<Void> original) {
+        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        renderer.setRenderingParticles(true);
         FastParticleRenderer.getInstance().beginRenderParticles();
+        try {
+            original.call(entityIn, partialTicks);
+        } finally {
+            renderer.setRenderingParticles(false);
+        }
     }
 
     @WrapOperation(
@@ -64,10 +71,5 @@ public abstract class MixinParticleManager {
     )
     private void aureum$flushParticleLayer(Entity entityIn, float partialTicks, CallbackInfo ci) {
         FastParticleRenderer.getInstance().flushLayer();
-    }
-
-    @Inject(method = "renderParticles", at = @At("RETURN"), require = 0)
-    private void aureum$endParticles(Entity entityIn, float partialTicks, CallbackInfo ci) {
-        AureumWorldRenderer.getInstance().setRenderingParticles(false);
     }
 }

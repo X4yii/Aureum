@@ -77,11 +77,9 @@ public final class VideoHotReloadCoordinator {
         AureumMod.saveConfigAndRefreshProfile();
         AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
         renderer.onReloadRenderers();
-        if (!renderer.isActive()) {
-            Minecraft mc = Minecraft.getMinecraft();
-            if (mc != null && mc.renderGlobal != null && mc.world != null) {
-                mc.renderGlobal.loadRenderers();
-            }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc != null && mc.renderGlobal != null && mc.world != null) {
+            mc.renderGlobal.loadRenderers();
         }
         return statusMessage;
     }

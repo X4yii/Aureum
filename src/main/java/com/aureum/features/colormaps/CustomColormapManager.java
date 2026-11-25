@@ -123,8 +123,12 @@ public final class CustomColormapManager implements IResourceManagerReloadListen
         return snapshot;
     }
 
-    @SuppressWarnings("deprecation")
     public int resolveBlockColor(IBlockState state, Biome biome, int y) {
+        return resolveBlockColor(state, biome, 0, y, 0);
+    }
+
+    @SuppressWarnings("deprecation")
+    public int resolveBlockColor(IBlockState state, Biome biome, int x, int y, int z) {
         if (!AureumMod.getConfig().enableCustomColormaps || state == null) {
             return -1;
         }
@@ -139,26 +143,26 @@ public final class CustomColormapManager implements IResourceManagerReloadListen
             for (int i = entries.size() - 1; i >= 0; i--) {
                 BlockColormapEntry entry = entries.get(i);
                 if (entry.matcher().matches(block, meta, state)) {
-                    return entry.colormap().sample(biome, y);
+                    return entry.colormap().sample(biome, x, y, z);
                 }
             }
         }
         if (block == Blocks.WATER || block == Blocks.FLOWING_WATER) {
-            return snap.water != null ? snap.water.sample(biome, y) : -1;
+            return snap.water != null ? snap.water.sample(biome, x, y, z) : -1;
         }
         if (block == Blocks.GRASS) {
-            return snap.grass != null ? snap.grass.sample(biome, y) : -1;
+            return snap.grass != null ? snap.grass.sample(biome, x, y, z) : -1;
         }
         if (block == Blocks.TALLGRASS) {
             if (state.getValue(BlockTallGrass.TYPE) != BlockTallGrass.EnumType.DEAD_BUSH) {
-                return snap.grass != null ? snap.grass.sample(biome, y) : -1;
+                return snap.grass != null ? snap.grass.sample(biome, x, y, z) : -1;
             }
             return -1;
         }
         if (block == Blocks.DOUBLE_PLANT) {
             BlockDoublePlant.EnumPlantType variant = state.getValue(BlockDoublePlant.VARIANT);
             if (variant == BlockDoublePlant.EnumPlantType.GRASS || variant == BlockDoublePlant.EnumPlantType.FERN) {
-                return snap.grass != null ? snap.grass.sample(biome, y) : -1;
+                return snap.grass != null ? snap.grass.sample(biome, x, y, z) : -1;
             }
             return -1;
         }
@@ -171,15 +175,15 @@ public final class CustomColormapManager implements IResourceManagerReloadListen
         if (block == Blocks.LEAVES) {
             BlockPlanks.EnumType type = state.getValue(net.minecraft.block.BlockOldLeaf.VARIANT);
             if (type == BlockPlanks.EnumType.SPRUCE && snap.pine != null) {
-                return snap.pine.sample(biome, y);
+                return snap.pine.sample(biome, x, y, z);
             }
             if (type == BlockPlanks.EnumType.BIRCH && snap.birch != null) {
-                return snap.birch.sample(biome, y);
+                return snap.birch.sample(biome, x, y, z);
             }
-            return snap.foliage != null ? snap.foliage.sample(biome, y) : -1;
+            return snap.foliage != null ? snap.foliage.sample(biome, x, y, z) : -1;
         }
         if (block == Blocks.LEAVES2 || block == Blocks.VINE) {
-            return snap.foliage != null ? snap.foliage.sample(biome, y) : -1;
+            return snap.foliage != null ? snap.foliage.sample(biome, x, y, z) : -1;
         }
         return -1;
     }
@@ -289,7 +293,7 @@ public final class CustomColormapManager implements IResourceManagerReloadListen
                 if (data.lilypadColor() >= 0) lilypadFixed = data.lilypadColor();
 
                 for (Map.Entry<ResourceLocation, CtmRule.BlockMatcher[]> e : data.blockPalettes().entrySet()) {
-                    CustomColormap cm = loadColormapImage(rm, e.getKey(), CustomColormap.Format.VANILLA, 0xFFFFFF, 0, 0, Collections.emptySet());
+                    CustomColormap cm = loadColormapImage(rm, e.getKey(), data.paletteFormat(), 0xFFFFFF, 0, 0, Collections.emptySet());
                     if (cm != null) {
                         registerBlockOverrides(blockOverrides, cm, e.getValue());
                     }
@@ -299,7 +303,7 @@ public final class CustomColormapManager implements IResourceManagerReloadListen
 
         List<ResourceLocation> customProps = new ArrayList<>();
         for (String root : ROOTS) {
-            customProps.addAll(ResourcePackScanner.findResources("minecraft", root + "colormap/custom/", ".properties"));
+            customProps.addAll(ResourcePackScanner.findResources("minecraft", root + "colormap/", ".properties"));
         }
         for (ResourceLocation loc : customProps) {
             Properties p = tryLoadProperties(rm, loc);

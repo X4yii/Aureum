@@ -315,7 +315,11 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
 
         List<IRenderExtension> extensions = AureumSpiRegistry.getRenderExtensions();
         for (int i = 0, n = extensions.size(); i < n; i++) {
-            extensions.get(i).onPreRenderPass(pass, camera);
+            try {
+                extensions.get(i).onPreRenderPass(pass, camera);
+            } catch (Throwable t) {
+                AureumMod.LOGGER.warn("IRenderExtension.onPreRenderPass failed", t);
+            }
         }
 
         float alphaCutoff = switch (pass) {
@@ -388,7 +392,11 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
         }
 
         for (int i = 0, n = extensions.size(); i < n; i++) {
-            extensions.get(i).onPostRenderPass(pass, camera);
+            try {
+                extensions.get(i).onPostRenderPass(pass, camera);
+            } catch (Throwable t) {
+                AureumMod.LOGGER.warn("IRenderExtension.onPostRenderPass failed", t);
+            }
         }
     }
 
@@ -419,6 +427,7 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     }
 
     private void destroyInternal() {
+        syncManager.waitForAllSlots();
         syncManager.destroy();
         regionStorage.destroy();
         stagingBuffer.destroy();

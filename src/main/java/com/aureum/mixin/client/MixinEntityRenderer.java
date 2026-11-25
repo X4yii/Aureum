@@ -13,7 +13,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(EntityRenderer.class)
 public abstract class MixinEntityRenderer {
-    @WrapMethod(method = "renderHand")
+    @WrapMethod(method = "renderHand", require = 0)
     private void aureum$wrapRenderHand(float partialTicks, int pass, Operation<Void> original) {
         if (ZoomController.getInstance().shouldHideHand()) {
             return;
@@ -27,7 +27,7 @@ public abstract class MixinEntityRenderer {
         }
     }
 
-    @Inject(method = "renderRainSnow", at = @At("HEAD"), cancellable = true)
+    @Inject(method = "renderRainSnow", at = @At("HEAD"), cancellable = true, require = 0)
     private void aureum$onRenderRainSnow(float partialTicks, CallbackInfo ci) {
         if (FastWeatherRenderer.getInstance().render(partialTicks)) {
             ci.cancel();

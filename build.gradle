@@ -64,9 +64,9 @@ cleanroom {
         client {
             configure {
                 username = minecraft_username
-                args '--mixin', 'mixins.aureum.json'
                 jvmArgs extra_jvm_args.tokenize()
                 jvmArgs = jvmArgs + '-Xmx1500M'
+                args '--mixin', 'mixins.aureum.json'
             }
         }
         server {
@@ -79,14 +79,20 @@ cleanroom {
 }
 
 tokenEnvoy {
-    set 'MOD_VERSION', project.version
+    set 'MOD_VERSION', mod_version
     set 'MOD_AUTHORS', mod_authors.tokenize(',')*.trim().join('", "')
     set file('tokens.properties')
 }
 
+tasks.withType(AbstractArchiveTask).configureEach {
+    archiveVersion = mod_version
+}
+
 jar {
     manifest {
-        attributes 'MixinConnector': 'com.aureum.mixin.AureumMixinConnector'
+        attributes 'Implementation-Version': mod_version,
+                'Specification-Version': mod_version,
+                'MixinConfigs': 'mixins.aureum.json'
         if (accessTransformerNames) {
             attributes 'FMLAT': accessTransformerNames.join(' ')
         }

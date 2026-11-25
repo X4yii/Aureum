@@ -19,9 +19,6 @@ public final class AureumF3Overlay {
     public void onDebugOverlayText(RenderGameOverlayEvent.Text event) {
         AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
         FrameTimeTracker tracker = FrameTimeTracker.getInstance();
-        if (!renderer.isActive()) {
-            tracker.recordFrame();
-        }
 
         if (!Minecraft.getMinecraft().gameSettings.showDebugInfo || !AureumMod.getConfig().enableF3Overlay) {
             return;
@@ -34,9 +31,18 @@ public final class AureumF3Overlay {
         event.getRight().add("");
         event.getRight().add("[Aureum] v" + AureumMod.VERSION);
         if (hw != null && profile != null) {
-            String backend = renderer.isActive()
-                    ? renderer.getBackendName() + " (Active)"
-                    : (profile.modernBackendActive() ? "Modern MDI (Idle)" : "Vanilla Fallback (Pending GL33)");
+            String backend;
+            if (renderer.isActive()) {
+                backend = renderer.getBackendName() + " (Active)";
+            } else if (renderer.isCircuitBreakerTripped()) {
+                backend = "Vanilla Fallback (Circuit Breaker)";
+            } else if (!AureumMod.getConfig().enableChunkRenderer) {
+                backend = "Vanilla (MDI Disabled)";
+            } else if (profile.modernBackendActive()) {
+                backend = "Modern MDI (Idle)";
+            } else {
+                backend = "Vanilla Fallback (Unsupported GPU)";
+            }
             event.getRight().add("Backend: " + backend + " | Profile: " + profile.profile());
             event.getRight().add(String.format("GPU: %s (GL %d.%d)", hw.gpuRenderer(), hw.glMajor(), hw.glMinor()));
             event.getRight().add(String.format("Caps: MDI=%s Storage=%s DrawParams=%s",

@@ -40,6 +40,7 @@ public final class FogStateController {
         lastFogBlockX = Integer.MIN_VALUE;
         cachedRainStrength = -1.0f;
         cachedSnowBiome = false;
+        cachedCanPrecipitate = false;
         cachedTargetCave = 0.0f;
         activeMode = 0;
     }
@@ -134,7 +135,7 @@ public final class FogStateController {
                 }
 
                 if (rain > 0.01f && world.provider.hasSkyLight()) {
-                    if (camX != lastFogBlockX || camY != lastFogBlockY || camZ != lastFogBlockZ || cachedRainStrength < 0.0f) {
+                    if (camX != lastFogBlockX || camY != lastFogBlockY || camZ != lastFogBlockZ || cachedRainStrength <= 0.01f) {
                         var biome = world.getBiome(fogSamplePos);
                         boolean canPrecipitate = biome != null && (biome.getEnableSnow() || biome.canRain());
                         if (canPrecipitate) {

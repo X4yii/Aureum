@@ -4,7 +4,6 @@ import com.aureum.features.entitymodels.cem.render.CemModelRendererHook;
 import com.aureum.features.entitymodels.cem.render.CemModelUpdater;
 import net.minecraft.client.model.ModelRenderer;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -12,25 +11,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ModelRenderer.class)
 public abstract class MixinModelRenderer implements CemModelRendererHook {
-    @Shadow
-    public float rotationPointX;
-    @Shadow
-    public float rotationPointY;
-    @Shadow
-    public float rotationPointZ;
-    @Shadow
-    public float rotateAngleX;
-    @Shadow
-    public float rotateAngleY;
-    @Shadow
-    public float rotateAngleZ;
-    @Shadow
-    public float offsetX;
-    @Shadow
-    public float offsetY;
-    @Shadow
-    public float offsetZ;
-
     @Unique
     private CemModelUpdater aureum$modelUpdater;
 
@@ -46,15 +26,16 @@ public abstract class MixinModelRenderer implements CemModelRendererHook {
 
     @Unique
     private boolean aureum$hasNonFiniteTransform() {
-        return !Float.isFinite(rotationPointX)
-                || !Float.isFinite(rotationPointY)
-                || !Float.isFinite(rotationPointZ)
-                || !Float.isFinite(rotateAngleX)
-                || !Float.isFinite(rotateAngleY)
-                || !Float.isFinite(rotateAngleZ)
-                || !Float.isFinite(offsetX)
-                || !Float.isFinite(offsetY)
-                || !Float.isFinite(offsetZ);
+        ModelRenderer self = (ModelRenderer) (Object) this;
+        return !Float.isFinite(self.rotationPointX)
+                || !Float.isFinite(self.rotationPointY)
+                || !Float.isFinite(self.rotationPointZ)
+                || !Float.isFinite(self.rotateAngleX)
+                || !Float.isFinite(self.rotateAngleY)
+                || !Float.isFinite(self.rotateAngleZ)
+                || !Float.isFinite(self.offsetX)
+                || !Float.isFinite(self.offsetY)
+                || !Float.isFinite(self.offsetZ);
     }
 
     @Inject(method = "render", at = @At("HEAD"), cancellable = true, require = 0)

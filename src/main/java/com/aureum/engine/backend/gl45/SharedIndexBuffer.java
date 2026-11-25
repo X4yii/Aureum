@@ -16,11 +16,14 @@ public final class SharedIndexBuffer {
 
     public void initialize(int initialQuads) {
         this.iboId = GL15.glGenBuffers();
+        if (this.iboId == 0) {
+            throw new IllegalStateException("Failed allocating SharedIndexBuffer");
+        }
         ensureCapacity(Math.max(4096, initialQuads));
     }
 
     public void ensureCapacity(int requiredQuads) {
-        if (requiredQuads <= capacityQuads) {
+        if (iboId == 0 || requiredQuads <= capacityQuads) {
             return;
         }
         if (requiredQuads > MAX_QUADS) {
@@ -37,9 +40,16 @@ public final class SharedIndexBuffer {
                 buf.put(v0 + 2).put(v0 + 3).put(v0);
             }
             buf.flip();
+            while (GL11.glGetError() != GL11.GL_NO_ERROR) {
+            }
             GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, iboId);
             GL15.glBufferData(GL31.GL_COPY_WRITE_BUFFER, buf, GL15.GL_STATIC_DRAW);
-            capacityQuads = newQuads;
+            int err = GL11.glGetError();
+            if (err == GL11.GL_NO_ERROR) {
+                capacityQuads = newQuads;
+            } else {
+                com.aureum.AureumMod.LOGGER.error("SharedIndexBuffer resize to {} quads failed (GL error 0x{})", newQuads, Integer.toHexString(err));
+            }
         } finally {
             GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, prevCopyWrite);
             MemoryUtil.memFree(buf);

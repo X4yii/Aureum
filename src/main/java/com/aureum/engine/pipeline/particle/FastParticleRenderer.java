@@ -424,28 +424,32 @@ public final class FastParticleRenderer {
             long totalBytes = (long) MAX_INSTANCES_PER_FRAME * INSTANCE_STRIDE_BYTES * EngineConstants.FRAMES_IN_FLIGHT;
             instanceVbo.allocate(GL15.GL_ARRAY_BUFFER, totalBytes);
 
+            int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
+            int prevArray = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
             vaoId = GL30.glGenVertexArrays();
             iboId = GL15.glGenBuffers();
 
-            GL30.glBindVertexArray(vaoId);
-            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, instanceVbo.getBufferId());
-            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, iboId);
-            IntBuffer ib = MemoryUtil.memAllocInt(6);
             try {
-                ib.put(new int[]{0, 1, 2, 2, 3, 0}).flip();
-                GL15.glBufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, ib, GL15.GL_STATIC_DRAW);
-            } finally {
-                MemoryUtil.memFree(ib);
-            }
+                GL30.glBindVertexArray(vaoId);
+                GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, instanceVbo.getBufferId());
+                GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, iboId);
+                IntBuffer ib = MemoryUtil.memAllocInt(6);
+                try {
+                    ib.put(new int[]{0, 1, 2, 2, 3, 0}).flip();
+                    GL15.glBufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, ib, GL15.GL_STATIC_DRAW);
+                } finally {
+                    MemoryUtil.memFree(ib);
+                }
 
-            for (int attr = 0; attr <= 5; attr++) {
-                GL20.glEnableVertexAttribArray(attr);
-                GL33.glVertexAttribDivisor(attr, 1);
+                for (int attr = 0; attr <= 5; attr++) {
+                    GL20.glEnableVertexAttribArray(attr);
+                    GL33.glVertexAttribDivisor(attr, 1);
+                }
+                bindInstanceAttributes();
+            } finally {
+                GL30.glBindVertexArray(prevVao);
+                GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, prevArray);
             }
-            bindInstanceAttributes();
-            GL30.glBindVertexArray(0);
-            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
-            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0);
             initialized = true;
         } catch (Throwable t) {
             AureumMod.LOGGER.error("Failed initializing FastParticleRenderer; falling back to vanilla particles.", t);
@@ -454,7 +458,12 @@ public final class FastParticleRenderer {
         }
     }
 
+    public boolean isAcceptingParticles() {
+        return !initFailed && instanceCursor < MAX_INSTANCES_PER_FRAME;
+    }
+
     public void destroy() {
+        syncManager.waitForAllSlots();
         syncManager.destroy();
         instanceVbo.destroy();
         if (iboId != 0) {

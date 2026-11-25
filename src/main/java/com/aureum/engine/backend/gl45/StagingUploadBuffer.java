@@ -1,8 +1,10 @@
 package com.aureum.engine.backend.gl45;
 
 import com.aureum.engine.EngineConstants;
+import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL31;
+import org.lwjgl.opengl.GL42;
 import org.lwjgl.opengl.GL45;
 import org.lwjgl.system.MemoryUtil;
 
@@ -53,19 +55,22 @@ public final class StagingUploadBuffer {
             if (useDsa) {
                 GL45.glCopyNamedBufferSubData(buffer.getBufferId(), dstVboId, ringByteOffset, dstByteOffset, byteSize);
             } else {
+                int prevRead = GL11.glGetInteger(GL42.GL_COPY_READ_BUFFER_BINDING);
+                int prevWrite = GL11.glGetInteger(GL42.GL_COPY_WRITE_BUFFER_BINDING);
                 GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, buffer.getBufferId());
                 GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, dstVboId);
                 GL31.glCopyBufferSubData(GL31.GL_COPY_READ_BUFFER, GL31.GL_COPY_WRITE_BUFFER, ringByteOffset, dstByteOffset, byteSize);
-                GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, 0);
-                GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, 0);
+                GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, prevRead);
+                GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, prevWrite);
             }
             slotCursor += alignedSize;
         } else if (useDsa) {
             GL45.nglNamedBufferSubData(dstVboId, dstByteOffset, byteSize, srcAddress);
         } else {
+            int prevWrite = GL11.glGetInteger(GL42.GL_COPY_WRITE_BUFFER_BINDING);
             GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, dstVboId);
             GL15.nglBufferSubData(GL31.GL_COPY_WRITE_BUFFER, dstByteOffset, byteSize, srcAddress);
-            GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, 0);
+            GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, prevWrite);
         }
     }
 

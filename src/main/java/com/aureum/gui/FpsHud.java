@@ -3,8 +3,10 @@ package com.aureum.gui;
 import com.aureum.AureumMod;
 import com.aureum.config.AureumConfig;
 import com.aureum.core.FrameTimeTracker;
-import com.x4yi.x4ui.impl.client.gui.GLGraphics;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.FontRenderer;
+import net.minecraft.client.gui.Gui;
+import net.minecraft.client.renderer.GlStateManager;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 
@@ -12,7 +14,7 @@ import java.util.Locale;
 
 public final class FpsHud {
     private static final int BG_COLOR = 0xAA141820;
-    private static final int BORDER_COLOR = 0x55303A4A;
+    private static final int BORDER_COLOR = 0x66303A4A;
     private static final int TEXT_PRIMARY = 0xFFD4DAE4;
     private static final int TEXT_MUTED = 0xFF8C96A6;
 
@@ -28,7 +30,8 @@ public final class FpsHud {
 
         Minecraft mc = Minecraft.getMinecraft();
         AureumConfig cfg = AureumMod.getConfig();
-        if (mc == null || mc.gameSettings.showDebugInfo || cfg.fpsDisplayMode == AureumConfig.FpsDisplayMode.OFF) {
+        if (mc == null || mc.fontRenderer == null || mc.gameSettings.showDebugInfo
+                || cfg.fpsDisplayMode == AureumConfig.FpsDisplayMode.OFF) {
             return;
         }
 
@@ -42,30 +45,33 @@ public final class FpsHud {
             return;
         }
 
-        GLGraphics g = GLGraphics.INSTANCE;
-        int padX = 7;
+        FontRenderer fr = mc.fontRenderer;
+        int padX = 6;
         int padY = 4;
-        int textW = g.getStringWidth(cachedText);
-        int textH = g.getFontHeight();
+        int textW = fr.getStringWidth(cachedText);
+        int textH = fr.FONT_HEIGHT;
         int boxW = textW + padX * 2;
         int boxH = textH + padY * 2;
         int x = 6;
         int y = 6;
 
-        g.drawRoundedRect(x, y, boxW, boxH, 4, BG_COLOR);
-        g.drawRoundedBorder(x, y, boxW, boxH, 4, 1, BORDER_COLOR);
+        Gui.drawRect(x, y, x + boxW, y + boxH, BG_COLOR);
+        Gui.drawRect(x, y, x + boxW, y + 1, BORDER_COLOR);
+        Gui.drawRect(x, y + boxH - 1, x + boxW, y + boxH, BORDER_COLOR);
+        Gui.drawRect(x, y + 1, x + 1, y + boxH - 1, BORDER_COLOR);
+        Gui.drawRect(x + boxW - 1, y + 1, x + boxW, y + boxH - 1, BORDER_COLOR);
 
         String fpsLead = extractAdvancedLeadText(cfg.fpsDisplayMode, cachedText);
         if (fpsLead != null) {
-            g.drawString(fpsLead, x + padX, y + padY, TEXT_PRIMARY, false);
+            fr.drawString(fpsLead, x + padX, y + padY, TEXT_PRIMARY);
             String tail = cachedText.substring(fpsLead.length());
             if (!tail.isEmpty()) {
-                g.drawString(tail, x + padX + g.getStringWidth(fpsLead), y + padY, TEXT_MUTED, false);
+                fr.drawString(tail, x + padX + fr.getStringWidth(fpsLead), y + padY, TEXT_MUTED);
             }
         } else {
-            g.drawString(cachedText, x + padX, y + padY, TEXT_PRIMARY, false);
+            fr.drawString(cachedText, x + padX, y + padY, TEXT_PRIMARY);
         }
-        g.resetColor();
+        GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
     }
 
     public static String extractAdvancedLeadText(AureumConfig.FpsDisplayMode mode, String text) {

@@ -30,6 +30,7 @@ public final class CustomColormapParser {
             int underwaterColor,
             int underlavaColor,
             int lilypadColor,
+            CustomColormap.Format paletteFormat,
             Map<ResourceLocation, CtmRule.BlockMatcher[]> blockPalettes
     ) {
         public static final int UNSET = -1;
@@ -82,6 +83,7 @@ public final class CustomColormapParser {
         int underlava = parseHexColor(props.getProperty("fog.underlava"),
                 parseHexColor(props.getProperty("underlava"), ColorPropertiesData.UNSET));
         int lilypad = parseHexColor(props.getProperty("lilypad"), ColorPropertiesData.UNSET);
+        CustomColormap.Format paletteFormat = CustomColormap.Format.parse(props.getProperty("palette.format"));
 
         Map<ResourceLocation, CtmRule.BlockMatcher[]> palettes = new LinkedHashMap<>();
         String palettePrefix = "palette.block.";
@@ -129,7 +131,7 @@ public final class CustomColormapParser {
                 }
             }
         }
-        return new ColorPropertiesData(skyByDim, fogByDim, underwater, underlava, lilypad, palettes);
+        return new ColorPropertiesData(skyByDim, fogByDim, underwater, underlava, lilypad, paletteFormat, palettes);
     }
 
     public static int parseHexColor(String raw, int fallback) {
@@ -175,13 +177,6 @@ public final class CustomColormapParser {
     }
 
     private static int tryParseInt(String s, int fallback) {
-        if (s == null || s.isBlank()) {
-            return fallback;
-        }
-        try {
-            return Integer.parseInt(s.trim());
-        } catch (NumberFormatException ignored) {
-            return fallback;
-        }
+        return com.aureum.features.common.OptiFineParserUtils.tryParseInt(s, fallback);
     }
 }

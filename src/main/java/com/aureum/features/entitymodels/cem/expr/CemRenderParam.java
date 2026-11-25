@@ -44,7 +44,26 @@ public enum CemRenderParam {
     IS_RIDING("is_riding"),
     IS_SNEAKING("is_sneaking"),
     IS_SPRINTING("is_sprinting"),
-    IS_WET("is_wet");
+    IS_WET("is_wet"),
+    IS_AGGRESSIVE("is_aggressive"),
+    IS_SITTING("is_sitting"),
+    IS_TAMED("is_tamed"),
+    IS_IN_HAND("is_in_hand"),
+    IS_IN_GUI("is_in_gui"),
+    IS_IN_GROUND("is_in_ground"),
+    IS_IN_ITEM_FRAME("is_in_item_frame"),
+    IS_ON_HEAD("is_on_head"),
+    IS_ON_SHOULDER("is_on_shoulder"),
+    FRAME_COUNTER("frame_counter"),
+    RULE_INDEX("rule_index"),
+    DIMENSION("dimension"),
+    PLAYER_POS_X("player_pos_x"),
+    PLAYER_POS_Y("player_pos_y"),
+    PLAYER_POS_Z("player_pos_z"),
+    PLAYER_ROT_X("player_rot_x"),
+    PLAYER_ROT_Y("player_rot_y"),
+    ANGER_TIME("anger_time"),
+    ANGER_TIME_START("anger_time_start");
 
     private static final Map<String, CemRenderParam> BY_NAME = buildLookup();
 

@@ -2,6 +2,7 @@
   "required": true,
   "minVersion": "0.8.5",
   "package": "com.aureum.mixin",
+  "plugin": "com.aureum.mixin.MixinConfigPlugin",
   "refmap": "mixins.aureum.refmap.json",
   "compatibilityLevel": "JAVA_25",
   "target": "@env(DEFAULT)",

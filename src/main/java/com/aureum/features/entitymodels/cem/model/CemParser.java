@@ -78,10 +78,10 @@ public final class CemParser {
                 }
                 JsonObject elem = el.getAsJsonObject();
                 applyBaseId(elem, idMap);
-                applyExternalModel(elem, defaultNs, baseDir, resourceManager);
+                String partBaseDir = applyExternalModel(elem, defaultNs, baseDir, resourceManager);
                 registerId(elem, idMap);
 
-                CemModelDefinition.PartDef part = parsePart(elem, "", defaultNs, baseDir, effectiveTexSize, 0, idMap, resourceManager);
+                CemModelDefinition.PartDef part = parsePart(elem, "", defaultNs, partBaseDir, effectiveTexSize, 0, idMap, resourceManager);
                 if (part != null) {
                     rootParts.add(part);
                 }
@@ -102,18 +102,25 @@ public final class CemParser {
         }
     }
 
-    private static void applyExternalModel(
+    private static String applyExternalModel(
             JsonObject elem,
             String defaultNs,
             String baseDir,
             IResourceManager resourceManager
     ) {
+        String modelPath = getStringOrNull(elem, "model");
+        if (modelPath == null || modelPath.isEmpty()) {
+            return baseDir;
+        }
         JsonObject external = CemResourceResolver.loadExternalPart(
-                getStringOrNull(elem, "model"), defaultNs, baseDir, resourceManager
+                modelPath, defaultNs, baseDir, resourceManager
         );
         if (external != null) {
             copyMissingProperties(external, elem);
+            ResourceLocation resolved = CemResourceResolver.resolve(modelPath, defaultNs, baseDir, ".jpm");
+            return CemResourceResolver.parentDir(resolved.getPath());
         }
+        return baseDir;
     }
 
     private static void registerId(JsonObject elem, Map<String, JsonObject> idMap) {
@@ -218,8 +225,8 @@ public final class CemParser {
             CemModelDefinition.FaceUv uvSouth = firstNonNull(parseFaceUv(b.get("uvSouth")), parseFaceUv(b.get("uvBack")));
             CemModelDefinition.FaceUv uvEast = firstNonNull(parseFaceUv(b.get("uvEast")), parseFaceUv(b.get("uvRight")));
             CemModelDefinition.FaceUv uvWest = firstNonNull(parseFaceUv(b.get("uvWest")), parseFaceUv(b.get("uvLeft")));
-            CemModelDefinition.FaceUv uvUp = parseFaceUv(b.get("uvUp"));
-            CemModelDefinition.FaceUv uvDown = parseFaceUv(b.get("uvDown"));
+            CemModelDefinition.FaceUv uvUp = firstNonNull(parseFaceUv(b.get("uvUp")), parseFaceUv(b.get("uvTop")));
+            CemModelDefinition.FaceUv uvDown = firstNonNull(parseFaceUv(b.get("uvDown")), parseFaceUv(b.get("uvBottom")));
             boolean hasPerFaceUv = uvNorth != null || uvSouth != null || uvEast != null
                     || uvWest != null || uvUp != null || uvDown != null;
             if (!hasPerFaceUv && texOff == null) {
@@ -281,9 +288,9 @@ public final class CemParser {
         if (single != null && single.isJsonObject()) {
             JsonObject subObj = single.getAsJsonObject();
             applyBaseId(subObj, idMap);
-            applyExternalModel(subObj, defaultNs, baseDir, resourceManager);
+            String subBaseDir = applyExternalModel(subObj, defaultNs, baseDir, resourceManager);
             registerId(subObj, idMap);
-            CemModelDefinition.PartDef parsed = parsePart(subObj, "", defaultNs, baseDir, effectiveTexSize, depth, idMap, resourceManager);
+            CemModelDefinition.PartDef parsed = parsePart(subObj, "", defaultNs, subBaseDir, effectiveTexSize, depth, idMap, resourceManager);
             if (parsed != null) {
                 out.add(parsed);
             }
@@ -294,9 +301,9 @@ public final class CemParser {
                 if (sEl.isJsonObject()) {
                     JsonObject subObj = sEl.getAsJsonObject();
                     applyBaseId(subObj, idMap);
-                    applyExternalModel(subObj, defaultNs, baseDir, resourceManager);
+                    String subBaseDir = applyExternalModel(subObj, defaultNs, baseDir, resourceManager);
                     registerId(subObj, idMap);
-                    CemModelDefinition.PartDef parsed = parsePart(subObj, "", defaultNs, baseDir, effectiveTexSize, depth, idMap, resourceManager);
+                    CemModelDefinition.PartDef parsed = parsePart(subObj, "", defaultNs, subBaseDir, effectiveTexSize, depth, idMap, resourceManager);
                     if (parsed != null) {
                         out.add(parsed);
                     }
@@ -376,7 +383,15 @@ public final class CemParser {
         JsonArray arr = el.getAsJsonArray();
         int[] out = new int[len];
         for (int i = 0; i < len; i++) {
-            out[i] = arr.get(i).getAsInt();
+            JsonElement item = arr.get(i);
+            if (item == null || !item.isJsonPrimitive()) {
+                return null;
+            }
+            try {
+                out[i] = item.getAsInt();
+            } catch (NumberFormatException | UnsupportedOperationException ignored) {
+                return null;
+            }
         }
         return out;
     }
@@ -388,7 +403,15 @@ public final class CemParser {
         JsonArray arr = el.getAsJsonArray();
         float[] out = new float[len];
         for (int i = 0; i < len; i++) {
-            out[i] = arr.get(i).getAsFloat();
+            JsonElement item = arr.get(i);
+            if (item == null || !item.isJsonPrimitive()) {
+                return null;
+            }
+            try {
+                out[i] = item.getAsFloat();
+            } catch (NumberFormatException | UnsupportedOperationException ignored) {
+                return null;
+            }
         }
         return out;
     }

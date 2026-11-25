@@ -310,8 +310,9 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
                             state = rawState.getActualState(slice, worldPos);
                         } catch (RuntimeException | LinkageError e) {
                             warnOnce(block, "getActualState", e);
-                            fallback.markBlockRequiresMainThread(block);
-                            needsMainThreadRetry = true;
+                            if (fallback.markBlockRequiresMainThread(block)) {
+                                needsMainThreadRetry = true;
+                            }
                             fallback.recordFallbackBlock();
                         }
                     }
@@ -536,8 +537,9 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
                                 }
                             } catch (RuntimeException | LinkageError e) {
                                 warnOnce(block, "getQuads", e);
-                                fallback.markBlockRequiresMainThread(block);
-                                needsMainThreadRetry = true;
+                                if (fallback.markBlockRequiresMainThread(block)) {
+                                    needsMainThreadRetry = true;
+                                }
                                 fallback.recordFallbackBlock();
                             } finally {
                                 ForgeHooksClient.setRenderLayer(null);
