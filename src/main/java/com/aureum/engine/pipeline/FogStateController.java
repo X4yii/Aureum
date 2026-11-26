@@ -46,16 +46,14 @@ public final class FogStateController {
     }
 
     public void captureAndApply(WorldClient world, CameraState realCamera, ChunkRenderBackend backend, float partialTicks) {
-        if (!GL11.glIsEnabled(GL11.GL_FOG)) {
+        if (!FogStateMirror.isEnabled()) {
             activeMode = 0;
             if (backend != null) {
                 backend.setFogState(0, 0f, 0f, 0f, 0f, 0f, 0f);
             }
             return;
         }
-        fogColorBuf.clear();
-        GL11.glGetFloatv(GL11.GL_FOG_COLOR, fogColorBuf);
-        int glMode = GL11.glGetInteger(GL11.GL_FOG_MODE);
+        int glMode = FogStateMirror.getGlMode();
         int mode = switch (glMode) {
             case GL11.GL_LINEAR -> 1;
             case GL11.GL_EXP -> 2;
@@ -63,20 +61,22 @@ public final class FogStateController {
             default -> 0;
         };
 
-        float r = fogColorBuf.get(0);
-        float g = fogColorBuf.get(1);
-        float b = fogColorBuf.get(2);
-        float fogStart = GL11.glGetFloat(GL11.GL_FOG_START);
-        float fogEnd = GL11.glGetFloat(GL11.GL_FOG_END);
-        float fogDensity = mode == 1 ? 1.0f : GL11.glGetFloat(GL11.GL_FOG_DENSITY);
+        float r = FogStateMirror.getColorR();
+        float g = FogStateMirror.getColorG();
+        float b = FogStateMirror.getColorB();
+        float fogStart = FogStateMirror.getStart();
+        float fogEnd = FogStateMirror.getEnd();
+        float fogDensity = mode == 1 ? 1.0f : FogStateMirror.getDensity();
+
+        float origR = r, origG = g, origB = b;
+        float origStart = fogStart, origEnd = fogEnd, origDensity = fogDensity;
 
         long now = System.nanoTime();
         float dtSec = lastUpdateNs == 0L ? 0.016f : Math.min(0.1f, Math.max(0.0f, (now - lastUpdateNs) * 1e-9f));
         lastUpdateNs = now;
 
         AureumConfig cfg = AureumMod.getConfig();
-        boolean modified = false;
-        if (cfg.enableCustomColormaps && world != null && realCamera != null) {
+        if (cfg.enableCustomColormaps && CustomColormapManager.getInstance().hasFogColormaps() && world != null && realCamera != null) {
             int cx = (int) Math.floor(realCamera.x());
             int cy = Math.max(0, Math.min(255, (int) Math.floor(realCamera.y())));
             int cz = (int) Math.floor(realCamera.z());
@@ -108,11 +108,9 @@ public final class FogStateController {
                 r = cr;
                 g = cg;
                 b = cb;
-                modified = true;
             }
         }
         if (cfg.enableCustomFog) {
-            modified = true;
             if (mode == 1) {
                 if (cfg.fogStartChunks > 0) {
                     float customStart = cfg.fogStartChunks * 16.0f;
@@ -212,6 +210,13 @@ public final class FogStateController {
         activeStart = fogStart;
         activeEnd = fogEnd;
         activeDensity = fogDensity;
+
+        boolean modified = Math.abs(r - origR) > 1e-4f
+                || Math.abs(g - origG) > 1e-4f
+                || Math.abs(b - origB) > 1e-4f
+                || Math.abs(fogStart - origStart) > 1e-3f
+                || Math.abs(fogEnd - origEnd) > 1e-3f
+                || Math.abs(fogDensity - origDensity) > 1e-4f;
 
         if (modified) {
             if (mode == 1) {

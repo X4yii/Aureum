@@ -23,7 +23,8 @@
     "client.MixinTextureMap",
     "client.TextureAtlasSpriteAccessor",
     "client.MixinWorld",
-    "client.MixinWorldClient"
+    "client.MixinWorldClient",
+    "client.MixinGlStateManager"
   ],
   "mixins": [],
   "injectors": {

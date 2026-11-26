@@ -108,6 +108,11 @@ public final class CustomColormapManager implements IResourceManagerReloadListen
             return grass != null || foliage != null || pine != null || birch != null
                     || water != null || redstone != null || lilypadFixed >= 0 || !blockOverrides.isEmpty();
         }
+
+        public boolean hasFogOverrides() {
+            return underwater != null || underlava != null || underwaterFixed >= 0 || underlavaFixed >= 0
+                    || !fogByDim.isEmpty() || !fogFixedByDim.isEmpty();
+        }
     }
 
     private volatile ColormapSnapshot snapshot = ColormapSnapshot.EMPTY;
@@ -117,6 +122,10 @@ public final class CustomColormapManager implements IResourceManagerReloadListen
 
     public static CustomColormapManager getInstance() {
         return INSTANCE;
+    }
+
+    public boolean hasFogColormaps() {
+        return snapshot.hasFogOverrides();
     }
 
     public ColormapSnapshot getSnapshot() {
