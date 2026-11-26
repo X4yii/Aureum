@@ -2,7 +2,6 @@ package com.aureum.mixin.client;
 
 import com.aureum.AureumMod;
 import com.aureum.core.DynamicFpsController;
-import com.aureum.engine.pipeline.immediate.ImmediateBufferBuilder;
 import com.aureum.features.customsky.CustomSkyRenderer;
 import com.aureum.gui.AureumGuiOpener;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
@@ -44,12 +43,6 @@ public abstract class MixinMinecraft {
     @Inject(method = "runGameLoop", at = @At("HEAD"), require = 0)
     private void aureum$beginImmediateFrame(CallbackInfo ci) {
         com.aureum.core.FrameTimeTracker.getInstance().recordFrame();
-        ImmediateBufferBuilder.getInstance().beginFrame();
-    }
-
-    @Inject(method = "runGameLoop", at = @At("RETURN"), require = 0)
-    private void aureum$endImmediateFrame(CallbackInfo ci) {
-        ImmediateBufferBuilder.getInstance().endFrame();
     }
 
     @WrapMethod(method = "refreshResources", require = 0)
@@ -67,7 +60,6 @@ public abstract class MixinMinecraft {
         com.aureum.features.zoom.ZoomController.getInstance().restoreOnShutdown((Minecraft) (Object) this);
         com.aureum.engine.AureumWorldRenderer.getInstance().shutdown();
         com.aureum.features.entitymodels.cem.CemRegistry.getInstance().shutdown();
-        ImmediateBufferBuilder.getInstance().destroy();
         CustomSkyRenderer.getInstance().destroy();
         AureumMod.closeOffHeapArenaManager();
     }
