@@ -41,6 +41,17 @@ public final class AureumConfig {
         HIGH_THROUGHPUT
     }
 
+    public ProfileMode profile = ProfileMode.AUTO;
+    public boolean enableImmediateBatching = true;
+    public int meshingThreadsOverride = 0;
+
+    public enum VramPreset {
+        AUTO,
+        CONSERVATIVE,
+        BALANCED,
+        GENEROUS
+    }
+
     public enum DynamicLightMode {
         OFF,
         FAST,
@@ -53,11 +64,15 @@ public final class AureumConfig {
         FANCY
     }
 
-    public ProfileMode profile = ProfileMode.AUTO;
+    public boolean hardwareInitialized = false;
+    public VramPreset vramPreset = VramPreset.AUTO;
 
     public boolean enableChunkRenderer = true;
-    public boolean enableImmediateBatching = true;
+    public boolean enableFastTesrBatching = true;
     public boolean enableSmartAnimations = true;
+    public boolean enableCaveCulling = true;
+    public boolean enableCircularRenderDistance = true;
+    public boolean enableFogCulling = true;
     public boolean enableFastParticles = true;
     public boolean enableFastClouds = true;
     public boolean enableFastWeather = true;
@@ -75,8 +90,8 @@ public final class AureumConfig {
     public boolean enableCem = true;
     public boolean enableRandomEntities = true;
 
-    public DynamicLightMode dynamicLightMode = DynamicLightMode.REALTIME;
-    public int maxDynamicLights = 64;
+    public DynamicLightMode dynamicLightMode = DynamicLightMode.FAST;
+    public int maxDynamicLights = 32;
 
     public boolean enableDynamicFps = true;
     public int unfocusedMaxFps = 15;
@@ -92,7 +107,7 @@ public final class AureumConfig {
     public boolean zoomHideHand = true;
     public boolean suppressReplacedModsNotice = false;
 
-    public int meshingThreadsOverride = 0;
+    public int meshingThreads = 0;
 
     public static AureumConfig defaults() {
         return new AureumConfig();
@@ -120,10 +135,14 @@ public final class AureumConfig {
 
     public void resetToDefaults() {
         AureumConfig def = defaults();
-        this.profile = def.profile;
+        this.hardwareInitialized = def.hardwareInitialized;
+        this.vramPreset = def.vramPreset;
         this.enableChunkRenderer = def.enableChunkRenderer;
-        this.enableImmediateBatching = def.enableImmediateBatching;
+        this.enableFastTesrBatching = def.enableFastTesrBatching;
         this.enableSmartAnimations = def.enableSmartAnimations;
+        this.enableCaveCulling = def.enableCaveCulling;
+        this.enableCircularRenderDistance = def.enableCircularRenderDistance;
+        this.enableFogCulling = def.enableFogCulling;
         this.enableFastParticles = def.enableFastParticles;
         this.enableFastClouds = def.enableFastClouds;
         this.enableFastWeather = def.enableFastWeather;
@@ -153,15 +172,15 @@ public final class AureumConfig {
         this.zoomCinematic = def.zoomCinematic;
         this.zoomHideHand = def.zoomHideHand;
         this.suppressReplacedModsNotice = def.suppressReplacedModsNotice;
-        this.meshingThreadsOverride = def.meshingThreadsOverride;
+        this.meshingThreads = def.meshingThreads;
     }
 
     public void sanitize() {
-        if (profile == null) {
-            profile = ProfileMode.AUTO;
+        if (vramPreset == null) {
+            vramPreset = VramPreset.AUTO;
         }
         if (dynamicLightMode == null) {
-            dynamicLightMode = DynamicLightMode.REALTIME;
+            dynamicLightMode = DynamicLightMode.FAST;
         }
         if (fpsDisplayMode == null) {
             fpsDisplayMode = FpsDisplayMode.OFF;
@@ -172,7 +191,7 @@ public final class AureumConfig {
         maxDynamicLights = Math.max(MIN_DYNAMIC_LIGHTS, Math.min(MAX_DYNAMIC_LIGHTS, maxDynamicLights));
         unfocusedMaxFps = Math.max(MIN_UNFOCUSED_FPS, Math.min(MAX_UNFOCUSED_FPS, unfocusedMaxFps));
         minimizedMaxFps = Math.max(MIN_MINIMIZED_FPS, Math.min(MAX_MINIMIZED_FPS, minimizedMaxFps));
-        meshingThreadsOverride = Math.max(MIN_MESHING_THREADS, Math.min(MAX_MESHING_THREADS, meshingThreadsOverride));
+        meshingThreads = Math.max(MIN_MESHING_THREADS, Math.min(MAX_MESHING_THREADS, meshingThreads));
         fogStartChunks = Math.max(MIN_FOG_START_CHUNKS, Math.min(MAX_FOG_START_CHUNKS, fogStartChunks));
         if (Float.isNaN(fogDensity) || Float.isInfinite(fogDensity)) {
             fogDensity = 1.0f;
@@ -185,36 +204,49 @@ public final class AureumConfig {
     }
 
     private void syncFromForge(Configuration forge) {
-        String profileRaw = forge.getString(
-                "profile", CAT_ENGINE, profile.name(),
-                "Hardware tuning profile: AUTO, ULTRA_LITE, BALANCED, HIGH_THROUGHPUT",
-                new String[]{"AUTO", "ULTRA_LITE", "BALANCED", "HIGH_THROUGHPUT"});
-        profile = parseEnum(ProfileMode.class, profileRaw, ProfileMode.AUTO);
+        hardwareInitialized = forge.getBoolean(
+                "hardwareInitialized", CAT_ENGINE, hardwareInitialized,
+                "Indicates whether dynamic hardware auto-configuration has been applied.");
+
+        String vramRaw = forge.getString(
+                "vramPreset", CAT_ENGINE, vramPreset.name(),
+                "High-level VRAM budget preset: AUTO, CONSERVATIVE, BALANCED, GENEROUS",
+                new String[]{"AUTO", "CONSERVATIVE", "BALANCED", "GENEROUS"});
+        vramPreset = parseEnum(VramPreset.class, vramRaw, VramPreset.AUTO);
 
         enableChunkRenderer = forge.getBoolean(
                 "enableChunkRenderer", CAT_ENGINE, enableChunkRenderer,
                 "Replaces vanilla chunk renderer with GL 4.5 Multi-Draw Indirect.");
-        meshingThreadsOverride = forge.getInt(
-                "meshingThreadsOverride", CAT_ENGINE, meshingThreadsOverride, MIN_MESHING_THREADS, MAX_MESHING_THREADS,
+        meshingThreads = forge.getInt(
+                "meshingThreads", CAT_ENGINE, meshingThreads, MIN_MESHING_THREADS, MAX_MESHING_THREADS,
                 "Async chunk meshing worker threads (0 = Auto).");
-        enableImmediateBatching = forge.getBoolean(
-                "enableImmediateBatching", CAT_ENGINE, enableImmediateBatching,
-                "Groups FastTESRs and sorts entities by class.");
+        enableFastTesrBatching = forge.getBoolean(
+                "enableFastTesrBatching", CAT_ENGINE, enableFastTesrBatching,
+                "Batches compatible FastTESR tile entities into a single draw pass.");
         enableSmartAnimations = forge.getBoolean(
                 "enableSmartAnimations", CAT_ENGINE, enableSmartAnimations,
-                "Pauses animated block textures outside frustum and occlusion culling.");
+                "Only updates animated block textures visible inside the frustum.");
+        enableCaveCulling = forge.getBoolean(
+                "enableCaveCulling", CAT_ENGINE, enableCaveCulling,
+                "Enables directional occlusion graph culling for hidden caves and terrain.");
+        enableCircularRenderDistance = forge.getBoolean(
+                "enableCircularRenderDistance", CAT_ENGINE, enableCircularRenderDistance,
+                "Uses a circular render distance instead of a square grid.");
+        enableFogCulling = forge.getBoolean(
+                "enableFogCulling", CAT_ENGINE, enableFogCulling,
+                "Skips chunk sections beyond the active linear fog end distance.");
         enableFastParticles = forge.getBoolean(
                 "enableFastParticles", CAT_ENGINE, enableFastParticles,
                 "Uses GPU instanced rendering and overdraw capping for standard particles.");
         enableF3Overlay = forge.getBoolean(
                 "enableF3Overlay", CAT_ENGINE, enableF3Overlay,
-                "Shows Aureum telemetry in the F3 debug screen.");
+                "Shows renderer telemetry in the F3 debug screen.");
 
         String dlRaw = forge.getString(
                 "dynamicLightMode", CAT_QUALITY, dynamicLightMode.name(),
                 "GPU dynamic lighting mode: OFF, FAST, REALTIME",
                 new String[]{"OFF", "FAST", "REALTIME"});
-        dynamicLightMode = parseEnum(DynamicLightMode.class, dlRaw, DynamicLightMode.REALTIME);
+        dynamicLightMode = parseEnum(DynamicLightMode.class, dlRaw, DynamicLightMode.FAST);
 
         maxDynamicLights = forge.getInt(
                 "maxDynamicLights", CAT_QUALITY, maxDynamicLights, MIN_DYNAMIC_LIGHTS, MAX_DYNAMIC_LIGHTS,
@@ -227,7 +259,7 @@ public final class AureumConfig {
                 "Uses cached, frustum-culled, batched rain and snow rendering.");
         enableCustomFog = forge.getBoolean(
                 "enableCustomFog", CAT_QUALITY, enableCustomFog,
-                "Enables Aureum configurable distance and density fog controls.");
+                "Enables configurable distance and density fog controls.");
         fogStartChunks = forge.getInt(
                 "fogStartChunks", CAT_QUALITY, fogStartChunks, MIN_FOG_START_CHUNKS, MAX_FOG_START_CHUNKS,
                 "Fog start distance in chunks from the player (0 = Auto/Vanilla).");
@@ -276,7 +308,7 @@ public final class AureumConfig {
                 "Hides the first-person hand/item while zooming.");
         suppressReplacedModsNotice = forge.getBoolean(
                 "suppressReplacedModsNotice", CAT_EXTRA, suppressReplacedModsNotice,
-                "Suppresses the startup notice listing mods replaced by Aureum features.");
+                "Suppresses the startup notice listing mods replaced by built-in features.");
 
         enableCtm = forge.getBoolean(
                 "enableCtm", CAT_FEATURES, enableCtm,
@@ -304,16 +336,20 @@ public final class AureumConfig {
     }
 
     private void writeToForge(Configuration forge) {
-        forge.get(CAT_ENGINE, "profile", ProfileMode.AUTO.name()).set(profile.name());
+        forge.get(CAT_ENGINE, "hardwareInitialized", false).set(hardwareInitialized);
+        forge.get(CAT_ENGINE, "vramPreset", VramPreset.AUTO.name()).set(vramPreset.name());
         forge.get(CAT_ENGINE, "enableChunkRenderer", true).set(enableChunkRenderer);
-        forge.get(CAT_ENGINE, "meshingThreadsOverride", 0).set(meshingThreadsOverride);
-        forge.get(CAT_ENGINE, "enableImmediateBatching", true).set(enableImmediateBatching);
+        forge.get(CAT_ENGINE, "meshingThreads", 0).set(meshingThreads);
+        forge.get(CAT_ENGINE, "enableFastTesrBatching", true).set(enableFastTesrBatching);
         forge.get(CAT_ENGINE, "enableSmartAnimations", true).set(enableSmartAnimations);
+        forge.get(CAT_ENGINE, "enableCaveCulling", true).set(enableCaveCulling);
+        forge.get(CAT_ENGINE, "enableCircularRenderDistance", true).set(enableCircularRenderDistance);
+        forge.get(CAT_ENGINE, "enableFogCulling", true).set(enableFogCulling);
         forge.get(CAT_ENGINE, "enableFastParticles", true).set(enableFastParticles);
         forge.get(CAT_ENGINE, "enableF3Overlay", true).set(enableF3Overlay);
 
-        forge.get(CAT_QUALITY, "dynamicLightMode", DynamicLightMode.REALTIME.name()).set(dynamicLightMode.name());
-        forge.get(CAT_QUALITY, "maxDynamicLights", 64).set(maxDynamicLights);
+        forge.get(CAT_QUALITY, "dynamicLightMode", DynamicLightMode.FAST.name()).set(dynamicLightMode.name());
+        forge.get(CAT_QUALITY, "maxDynamicLights", 32).set(maxDynamicLights);
         forge.get(CAT_QUALITY, "enableFastClouds", true).set(enableFastClouds);
         forge.get(CAT_QUALITY, "enableFastWeather", true).set(enableFastWeather);
         forge.get(CAT_QUALITY, "enableCustomFog", true).set(enableCustomFog);
