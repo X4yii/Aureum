@@ -23,6 +23,21 @@ public final class FrameSyncManager {
         if (fence == 0L) {
             return true;
         }
+        int fastStatus = GL32.glClientWaitSync(fence, 0, 0L);
+        if (fastStatus == GL32.GL_ALREADY_SIGNALED || fastStatus == GL32.GL_CONDITION_SATISFIED) {
+            GL32.glDeleteSync(fence);
+            frameFences[idx] = 0L;
+            if (slotFrameIds[idx] > completedFrameId) {
+                completedFrameId = slotFrameIds[idx];
+            }
+            return true;
+        }
+        if (fastStatus == GL32.GL_WAIT_FAILED) {
+            AureumMod.LOGGER.error("glClientWaitSync returned GL_WAIT_FAILED for slot {}; deleting invalid fence.", idx);
+            GL32.glDeleteSync(fence);
+            frameFences[idx] = 0L;
+            return false;
+        }
         int attempts = 0;
         boolean warned = false;
         while (true) {

@@ -198,8 +198,8 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     }
 
     @Override
-    public void acceptVisibleSection(int chunkX, int sectionY, int chunkZ, int facingMask) {
-        regionStorage.acceptVisibleSection(chunkX, sectionY, chunkZ, facingMask, syncManager.getFrameNumber());
+    public int[] acceptVisibleSection(int chunkX, int sectionY, int chunkZ, int facingMask) {
+        return regionStorage.acceptVisibleSection(chunkX, sectionY, chunkZ, facingMask, syncManager.getFrameNumber());
     }
 
     @Override

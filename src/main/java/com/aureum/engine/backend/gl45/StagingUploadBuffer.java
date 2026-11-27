@@ -52,25 +52,23 @@ public final class StagingUploadBuffer {
             int alignedSize = (int) alignedSizeLong;
             long ringByteOffset = (long) activeFrameSlot * slotBytes + slotCursor;
             MemoryUtil.memCopy(srcAddress, buffer.getMappedAddress() + ringByteOffset, byteSize);
+            buffer.flushRange(ringByteOffset, byteSize);
             if (useDsa) {
                 GL45.glCopyNamedBufferSubData(buffer.getBufferId(), dstVboId, ringByteOffset, dstByteOffset, byteSize);
             } else {
-                int prevRead = GL11.glGetInteger(GL42.GL_COPY_READ_BUFFER_BINDING);
-                int prevWrite = GL11.glGetInteger(GL42.GL_COPY_WRITE_BUFFER_BINDING);
                 GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, buffer.getBufferId());
                 GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, dstVboId);
                 GL31.glCopyBufferSubData(GL31.GL_COPY_READ_BUFFER, GL31.GL_COPY_WRITE_BUFFER, ringByteOffset, dstByteOffset, byteSize);
-                GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, prevRead);
-                GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, prevWrite);
+                GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, 0);
+                GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, 0);
             }
             slotCursor += alignedSize;
         } else if (useDsa) {
             GL45.nglNamedBufferSubData(dstVboId, dstByteOffset, byteSize, srcAddress);
         } else {
-            int prevWrite = GL11.glGetInteger(GL42.GL_COPY_WRITE_BUFFER_BINDING);
             GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, dstVboId);
             GL15.nglBufferSubData(GL31.GL_COPY_WRITE_BUFFER, dstByteOffset, byteSize, srcAddress);
-            GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, prevWrite);
+            GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, 0);
         }
     }
 

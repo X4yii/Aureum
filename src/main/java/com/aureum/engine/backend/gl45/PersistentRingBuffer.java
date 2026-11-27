@@ -96,6 +96,15 @@ public final class PersistentRingBuffer {
         return true;
     }
 
+    public void flushCommands(int startCommand, int commandCount) {
+        if (commandCount <= 0) {
+            return;
+        }
+        long baseIndex = (long) activeFrameSlot * maxCommandsPerFrame + startCommand;
+        cmdBuffer.flushRange(baseIndex * COMMAND_STRIDE_BYTES, (long) commandCount * COMMAND_STRIDE_BYTES);
+        metaBuffer.flushRange(baseIndex * META_STRIDE_BYTES, (long) commandCount * META_STRIDE_BYTES);
+    }
+
     public long commandByteOffset(int commandIndex) {
         return (long) (activeFrameSlot * maxCommandsPerFrame + commandIndex) * COMMAND_STRIDE_BYTES;
     }

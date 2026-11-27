@@ -23,9 +23,10 @@ public final class RenderRegion {
     public static final int REGION_SIZE_Y = EngineConstants.REGION_SIZE_Y;
     public static final int REGION_SIZE_Z = EngineConstants.REGION_SIZE_Z;
     public static final int MAX_SECTIONS = REGION_SIZE_X * REGION_SIZE_Y * REGION_SIZE_Z;
-    public static final int DEFAULT_CAPACITY_VERTICES = 32_768;
+    public static final int DEFAULT_CAPACITY_VERTICES = 131_072;
     public static final int MAX_CAPACITY_VERTICES = 16_777_216;
     private static final int PASS_COUNT = RenderPassType.values().length;
+    private static final boolean DEBUG_GL_ERRORS = Boolean.getBoolean("aureum.debug.glErrors");
 
     public final int regionX;
     public final int regionY;
@@ -73,35 +74,37 @@ public final class RenderRegion {
     }
 
     private static int createStorageBuffer(boolean useDsa, long byteSize) {
-        while (GL11.glGetError() != GL11.GL_NO_ERROR) {
+        if (DEBUG_GL_ERRORS) {
+            while (GL11.glGetError() != GL11.GL_NO_ERROR) {
+            }
         }
         int id;
         if (useDsa) {
             id = GL45.glCreateBuffers();
             GL45.glNamedBufferStorage(id, byteSize, GL44.GL_DYNAMIC_STORAGE_BIT);
         } else {
-            int prevCopyWrite = GL11.glGetInteger(GL42.GL_COPY_WRITE_BUFFER_BINDING);
             id = GL15.glGenBuffers();
             GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, id);
             try {
                 GL44.glBufferStorage(GL31.GL_COPY_WRITE_BUFFER, byteSize, GL44.GL_DYNAMIC_STORAGE_BIT);
             } finally {
-                GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, prevCopyWrite);
+                GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, 0);
             }
         }
-        int err = GL11.glGetError();
-        if (err != GL11.GL_NO_ERROR || id == 0) {
-            if (id != 0) {
-                GL15.glDeleteBuffers(id);
-            }
+        if (id == 0) {
             return 0;
+        }
+        if (DEBUG_GL_ERRORS) {
+            int err = GL11.glGetError();
+            if (err != GL11.GL_NO_ERROR) {
+                GL15.glDeleteBuffers(id);
+                return 0;
+            }
         }
         return id;
     }
 
     private void configureVao(int targetVbo) {
-        int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
-        int prevArrayBuf = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
         GL30.glBindVertexArray(vaoId);
         try {
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, targetVbo);
@@ -122,8 +125,8 @@ public final class RenderRegion {
             GL20.glEnableVertexAttribArray(4);
             GL20.glVertexAttribPointer(4, 4, GL11.GL_BYTE, true, VertexFormat20B.STRIDE, VertexFormat20B.OFFSET_NORMAL_FLAGS);
         } finally {
-            GL30.glBindVertexArray(prevVao);
-            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, prevArrayBuf);
+            GL30.glBindVertexArray(0);
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
         }
     }
 
@@ -396,6 +399,7 @@ public final class RenderRegion {
         private float lastSortX = Float.NaN;
         private float lastSortY = Float.NaN;
         private float lastSortZ = Float.NaN;
+        private boolean lastCallResorted = false;
 
         SectionSlot(
                 int chunkX, int sectionY, int chunkZ,
@@ -425,25 +429,38 @@ public final class RenderRegion {
         }
 
         public int[] getOrUpdateTranslucentIndices(double camX, double camY, double camZ, int baseVertex) {
-            if (translucentCentroids == null || translucentCentroids.length < 3) {
+            return getOrUpdateTranslucentIndices(camX, camY, camZ, baseVertex, true);
+        }
+
+        public int[] getOrUpdateTranslucentIndices(double camX, double camY, double camZ, int baseVertex, boolean allowResort) {
+            lastCallResorted = false;
+            if (translucentCentroids == null || translucentCentroids.length < 6) {
                 return null;
             }
             int quadCount = translucentCentroids.length / 3;
-            if (quadCount <= 0) {
+            if (quadCount <= 1) {
                 return null;
             }
             int indexCount = quadCount * 6;
+            boolean mustSort = false;
             if (cachedSortedIndices == null || cachedSortedIndices.length != indexCount) {
+                if (!allowResort) {
+                    return null;
+                }
                 cachedSortedIndices = new int[indexCount];
                 lastSortX = Float.NaN;
+                mustSort = true;
             }
 
             float localCamX = (float) (camX - (chunkX << 4));
             float localCamY = (float) (camY - (sectionY << 4));
             float localCamZ = (float) (camZ - (chunkZ << 4));
 
-            boolean needsSort = Float.isNaN(lastSortX) || cachedSortedBaseVertex != baseVertex;
-            if (!needsSort && quadCount > 1) {
+            if (Float.isNaN(lastSortX) || cachedSortedBaseVertex != baseVertex) {
+                mustSort = true;
+            }
+            boolean needsSort = mustSort;
+            if (!needsSort && allowResort) {
                 float dx = localCamX - lastSortX;
                 float dy = localCamY - lastSortY;
                 float dz = localCamZ - lastSortZ;
@@ -451,7 +468,7 @@ public final class RenderRegion {
                 float cy = localCamY - 8.0f;
                 float cz = localCamZ - 8.0f;
                 float distSqToSection = cx * cx + cy * cy + cz * cz;
-                float thresholdSq = Math.max(0.25f, distSqToSection * 0.002f);
+                float thresholdSq = Math.max(1.0f, distSqToSection * 0.008f);
                 if (dx * dx + dy * dy + dz * dz >= thresholdSq) {
                     needsSort = true;
                 }
@@ -464,8 +481,13 @@ public final class RenderRegion {
                 lastSortX = localCamX;
                 lastSortY = localCamY;
                 lastSortZ = localCamZ;
+                lastCallResorted = true;
             }
             return cachedSortedIndices;
+        }
+
+        public boolean didLastCallResort() {
+            return lastCallResorted;
         }
 
         public int bucketCount(RenderPassType pass, int bucketIdx) {

@@ -83,6 +83,14 @@ public final class TranslucentIndexRingBuffer {
         return globalStart;
     }
 
+    public void flushFrame() {
+        if (frameCursor <= 0) {
+            return;
+        }
+        long startByte = (long) activeFrameSlot * maxIndicesPerFrame * Integer.BYTES;
+        buffer.flushRange(startByte, (long) frameCursor * Integer.BYTES);
+    }
+
     public int getIboId() {
         return buffer.getBufferId();
     }

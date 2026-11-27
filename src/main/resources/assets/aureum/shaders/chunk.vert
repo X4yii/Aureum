@@ -124,7 +124,7 @@ float evalVolumeDynLight(uint mask, vec3 worldRelBlock, vec3 normalFlagsXYZ, flo
     if (uLightCount.x <= 0) {
         return 0.0;
     }
-    ivec3 gridDim = textureSize(uDynLightGrid, 0);
+    const ivec3 gridDim = ivec3(48, 32, 48);
     vec3 gridCoord = worldRelBlock - vec3(uLightGridRelOrigin);
     if (all(greaterThanEqual(gridCoord, vec3(0.5))) && all(lessThan(gridCoord, vec3(gridDim) - 0.5))) {
         float val;
@@ -153,14 +153,16 @@ uniform mat4 uModelViewProj;
 uniform ivec3 uCameraBlock;
 uniform vec3 uCameraFrac;
 uniform int uFogMode;
-uniform float uFogStart;
-uniform float uFogEnd;
+uniform float uFogScale;
+uniform float uFogBias;
 uniform float uFogDensity;
 
 out vec2 vTexCoord;
 out vec2 vLightCoord;
 out vec4 vColor;
+#ifndef PACK_FOG_IN_ALPHA
 out float vFogFactor;
+#endif
 
 void main() {
     ivec4 meta = sectionOrigins[gl_BaseInstanceARB];
@@ -180,20 +182,15 @@ void main() {
 #endif
 
     vLightCoord = vec2(blockLight, aLightNorm.y) * (15.0 / 16.0) + (0.5 / 16.0);
-    vColor = aColor;
 
     float fogFactor = 1.0;
     if (uFogMode == 1) {
-        if (uFogEnd <= uFogStart) {
-            fogFactor = 0.0;
+        float fogDist = length(relPos);
+        float t = clamp(fogDist * uFogScale + uFogBias, 0.0, 1.0);
+        if (uFogDensity > 0.0 && abs(uFogDensity - 1.0) > 1e-4) {
+            fogFactor = t >= 1.0 ? 0.0 : pow(max(1e-6, 1.0 - smoothstep(0.0, 1.0, t)), uFogDensity);
         } else {
-            float fogDist = length(relPos);
-            float t = clamp((fogDist - uFogStart) / (uFogEnd - uFogStart), 0.0, 1.0);
-            if (uFogDensity > 0.0 && abs(uFogDensity - 1.0) > 1e-4) {
-                fogFactor = t >= 1.0 ? 0.0 : pow(max(1e-6, 1.0 - smoothstep(0.0, 1.0, t)), uFogDensity);
-            } else {
-                fogFactor = 1.0 - t;
-            }
+            fogFactor = 1.0 - t;
         }
     } else if (uFogMode == 2) {
         float fogDist = max(length(relPos.xz), abs(relPos.y));
@@ -203,5 +200,10 @@ void main() {
         float d = uFogDensity * fogDist;
         fogFactor = clamp(exp(-(d * d)), 0.0, 1.0);
     }
+#ifdef PACK_FOG_IN_ALPHA
+    vColor = vec4(aColor.rgb, fogFactor);
+#else
+    vColor = aColor;
     vFogFactor = fogFactor;
+#endif
 }

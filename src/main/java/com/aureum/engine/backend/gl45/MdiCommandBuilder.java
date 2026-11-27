@@ -16,6 +16,7 @@ import java.util.List;
 
 public final class MdiCommandBuilder {
     private static final boolean DEBUG_GL = Boolean.getBoolean("aureum.debug");
+    private static final int MAX_TRANSLUCENT_SORTS_PER_FRAME = 12;
 
     public record SubBatch(int startCommand, int commandCount, boolean usesRingIbo, int regionIdx, boolean needsLit) {
     }
@@ -158,6 +159,7 @@ public final class MdiCommandBuilder {
         int rCount = ctx.visibleRegions.size();
         ensureForwardCapacity(rCount);
 
+        int passStartCmd = frameCommandCursor;
         int totalPassCommands = 0;
         boolean overflow = false;
         int preparedRegions = 0;
@@ -208,23 +210,33 @@ public final class MdiCommandBuilder {
                     }
                     b = next;
 
-                    if (frameCommandCursor >= maxCmds) {
-                        droppedCommandsTotal++;
-                        overflowedLastFrame = true;
-                        overflow = true;
+                    int remainingVerts = runVertices;
+                    int chunkOffset = runStartOffset;
+                    while (remainingVerts > 0) {
+                        if (frameCommandCursor >= maxCmds) {
+                            droppedCommandsTotal++;
+                            overflowedLastFrame = true;
+                            overflow = true;
+                            break;
+                        }
+                        int sliceVerts = Math.min(remainingVerts, SharedIndexBuffer.MAX_VERTICES);
+                        ctx.ringBuffer.writeDrawCommand(
+                                frameCommandCursor++,
+                                (sliceVerts >>> 2) * 6,
+                                0,
+                                block.offset() + chunkOffset,
+                                slot.chunkX << 4,
+                                slot.sectionY << 4,
+                                slot.chunkZ << 4,
+                                lightMask
+                        );
+                        countInRegion++;
+                        chunkOffset += sliceVerts;
+                        remainingVerts -= sliceVerts;
+                    }
+                    if (overflow) {
                         break;
                     }
-                    ctx.ringBuffer.writeDrawCommand(
-                            frameCommandCursor++,
-                            (runVertices >>> 2) * 6,
-                            0,
-                            block.offset() + runStartOffset,
-                            slot.chunkX << 4,
-                            slot.sectionY << 4,
-                            slot.chunkZ << 4,
-                            lightMask
-                    );
-                    countInRegion++;
                 }
             }
 
@@ -239,6 +251,7 @@ public final class MdiCommandBuilder {
         }
 
         if (totalPassCommands > 0) {
+            ctx.ringBuffer.flushCommands(passStartCmd, totalPassCommands);
             int boundLitState = -1;
             for (int r = 0; r < preparedRegions; r++) {
                 int countInRegion = regionBatchCounts[r];
@@ -261,7 +274,7 @@ public final class MdiCommandBuilder {
                 }
                 GL45.nglMultiDrawElementsIndirect(
                         GL11.GL_TRIANGLES,
-                        GL11.GL_UNSIGNED_INT,
+                        GL11.GL_UNSIGNED_SHORT,
                         ctx.ringBuffer.commandByteOffset(regionBatchStarts[r]),
                         countInRegion,
                         PersistentRingBuffer.COMMAND_STRIDE_BYTES
@@ -277,7 +290,9 @@ public final class MdiCommandBuilder {
         int maxCmds = ctx.ringBuffer.getMaxCommandsPerFrame();
         int rCount = ctx.visibleRegions.size();
 
+        int passStartCmd = frameCommandCursor;
         int totalPassCommands = 0;
+        int sortsThisFrame = 0;
         boolean overflow = false;
         boolean ringOverflowed = false;
         reverseAccumulator.reset();
@@ -313,7 +328,12 @@ public final class MdiCommandBuilder {
                         ? ctx.activeLightManager.computeSectionLightMask(slot.chunkX << 4, slot.sectionY << 4, slot.chunkZ << 4)
                         : 0;
 
-                int[] sorted = slot.getOrUpdateTranslucentIndices(ctx.camera.x(), ctx.camera.y(), ctx.camera.z(), baseVertex);
+                int[] sorted = slot.getOrUpdateTranslucentIndices(
+                        ctx.camera.x(), ctx.camera.y(), ctx.camera.z(), baseVertex,
+                        sortsThisFrame < MAX_TRANSLUCENT_SORTS_PER_FRAME);
+                if (slot.didLastCallResort()) {
+                    sortsThisFrame++;
+                }
                 int firstIndex = -1;
                 if (sorted != null) {
                     if (!ringOverflowed) {
@@ -329,10 +349,9 @@ public final class MdiCommandBuilder {
                 }
 
                 boolean cmdUsesRing = firstIndex >= 0;
-                int cmdIdx = frameCommandCursor++;
-                reverseAccumulator.append(cmdIdx, cmdUsesRing, r, regionLit);
-
                 if (cmdUsesRing) {
+                    int cmdIdx = frameCommandCursor++;
+                    reverseAccumulator.append(cmdIdx, true, r, regionLit);
                     ctx.ringBuffer.writeDrawCommand(
                             cmdIdx,
                             indexCount,
@@ -343,19 +362,35 @@ public final class MdiCommandBuilder {
                             slot.chunkZ << 4,
                             lightMask
                     );
+                    totalPassCommands++;
                 } else {
-                    ctx.ringBuffer.writeDrawCommand(
-                            cmdIdx,
-                            indexCount,
-                            0,
-                            baseVertex,
-                            slot.chunkX << 4,
-                            slot.sectionY << 4,
-                            slot.chunkZ << 4,
-                            lightMask
-                    );
+                    int remainingVerts = vCount;
+                    int vOff = baseVertex;
+                    while (remainingVerts > 0) {
+                        if (frameCommandCursor >= maxCmds) {
+                            droppedCommandsTotal++;
+                            overflowedLastFrame = true;
+                            overflow = true;
+                            break;
+                        }
+                        int sliceVerts = Math.min(remainingVerts, SharedIndexBuffer.MAX_VERTICES);
+                        int cmdIdx = frameCommandCursor++;
+                        reverseAccumulator.append(cmdIdx, false, r, regionLit);
+                        ctx.ringBuffer.writeDrawCommand(
+                                cmdIdx,
+                                (sliceVerts >>> 2) * 6,
+                                0,
+                                vOff,
+                                slot.chunkX << 4,
+                                slot.sectionY << 4,
+                                slot.chunkZ << 4,
+                                lightMask
+                        );
+                        totalPassCommands++;
+                        vOff += sliceVerts;
+                        remainingVerts -= sliceVerts;
+                    }
                 }
-                totalPassCommands++;
             }
 
             if (overflow) {
@@ -364,6 +399,8 @@ public final class MdiCommandBuilder {
         }
 
         if (totalPassCommands > 0) {
+            ctx.ringBuffer.flushCommands(passStartCmd, totalPassCommands);
+            ctx.translucentRingBuffer.flushFrame();
             int ringIboId = ctx.translucentRingBuffer.getIboId();
             int defaultIboId = ctx.sharedIbo.getIboId();
             int boundLitState = -1;
@@ -388,7 +425,7 @@ public final class MdiCommandBuilder {
                 try {
                     GL45.nglMultiDrawElementsIndirect(
                             GL11.GL_TRIANGLES,
-                            GL11.GL_UNSIGNED_INT,
+                            usesRing ? GL11.GL_UNSIGNED_INT : GL11.GL_UNSIGNED_SHORT,
                             ctx.ringBuffer.commandByteOffset(reverseAccumulator.starts[idx]),
                             countInBatch,
                             PersistentRingBuffer.COMMAND_STRIDE_BYTES

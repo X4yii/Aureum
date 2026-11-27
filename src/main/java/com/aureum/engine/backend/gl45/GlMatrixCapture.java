@@ -9,12 +9,17 @@ import java.nio.FloatBuffer;
 public final class GlMatrixCapture {
     private static final FloatBuffer PROJ_BUF = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder()).asFloatBuffer();
     private static final FloatBuffer MV_BUF = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder()).asFloatBuffer();
+    private static final float[] LAST_MVP = new float[16];
 
     private GlMatrixCapture() {
     }
 
     public static void captureMvp(float[] outMvp16) {
         captureMvp(outMvp16, null);
+    }
+
+    public static void copyLastMvp(float[] outMvp16) {
+        System.arraycopy(LAST_MVP, 0, outMvp16, 0, 16);
     }
 
     public static void captureMvp(float[] outMvp16, float[] outCameraOffset3) {
@@ -29,7 +34,9 @@ public final class GlMatrixCapture {
                 for (int k = 0; k < 4; k++) {
                     sum += PROJ_BUF.get(k * 4 + row) * MV_BUF.get(col * 4 + k);
                 }
-                outMvp16[col * 4 + row] = sum;
+                int idx = col * 4 + row;
+                outMvp16[idx] = sum;
+                LAST_MVP[idx] = sum;
             }
         }
         if (outCameraOffset3 != null) {

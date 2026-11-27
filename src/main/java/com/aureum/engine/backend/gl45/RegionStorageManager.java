@@ -5,6 +5,7 @@ import com.aureum.engine.backend.CameraState;
 import com.aureum.engine.backend.ChunkRenderBackend;
 import com.aureum.engine.culling.SectionPosKey;
 import com.aureum.engine.culling.SectionVisibility;
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 
@@ -13,6 +14,7 @@ import java.util.List;
 
 final class RegionStorageManager {
     private final Long2ObjectOpenHashMap<RenderRegion> regions = new Long2ObjectOpenHashMap<>(64);
+    private final Long2LongOpenHashMap sectionVisibilityMasks = new Long2LongOpenHashMap(2048);
     private final List<RenderRegion> visibleRegions = new ArrayList<>(64);
     private long cachedRegionKey = Long.MIN_VALUE;
     private RenderRegion cachedRegion = null;
@@ -20,6 +22,10 @@ final class RegionStorageManager {
     private int visibleSectionCount = 0;
     private int frameVisiblePassMask = 0;
     private int failedAllocationsTotal = 0;
+
+    RegionStorageManager() {
+        sectionVisibilityMasks.defaultReturnValue(SectionVisibility.ALL_VISIBLE);
+    }
 
     void setVramBudgetMb(int vramBudgetMb) {
         this.vramBudgetBytes = vramBudgetMb > 0 ? (long) vramBudgetMb * 1024L * 1024L : Long.MAX_VALUE;
@@ -38,12 +44,7 @@ final class RegionStorageManager {
     }
 
     long getVisibilityMask(int chunkX, int sectionY, int chunkZ) {
-        RenderRegion region = getRegionCached(RenderRegion.packRegionKey(chunkX, sectionY, chunkZ));
-        if (region == null) {
-            return SectionVisibility.ALL_VISIBLE;
-        }
-        RenderRegion.SectionSlot slot = region.getSection(SectionPosKey.packKey(chunkX, sectionY, chunkZ));
-        return slot != null ? slot.visibilityMask : SectionVisibility.ALL_VISIBLE;
+        return sectionVisibilityMasks.get(SectionPosKey.packKey(chunkX, sectionY, chunkZ));
     }
 
     void beginVisibleCollection() {
@@ -64,20 +65,21 @@ final class RegionStorageManager {
         return slot != null ? slot.animatedSpriteIds : null;
     }
 
-    void acceptVisibleSection(int chunkX, int sectionY, int chunkZ, int facingMask, long frameNumber) {
+    int[] acceptVisibleSection(int chunkX, int sectionY, int chunkZ, int facingMask, long frameNumber) {
         RenderRegion region = getRegionCached(RenderRegion.packRegionKey(chunkX, sectionY, chunkZ));
         if (region == null) {
-            return;
+            return null;
         }
         RenderRegion.SectionSlot slot = region.getSection(SectionPosKey.packKey(chunkX, sectionY, chunkZ));
         if (slot == null) {
-            return;
+            return null;
         }
         if (region.addVisibleSlot(slot, facingMask, frameNumber)) {
             visibleRegions.add(region);
         }
         frameVisiblePassMask |= slot.passMask;
         visibleSectionCount++;
+        return slot.animatedSpriteIds;
     }
 
     void finishVisibleCollection(CameraState camera) {
@@ -124,6 +126,11 @@ final class RegionStorageManager {
     ) {
         long regionKey = RenderRegion.packRegionKey(chunkX, sectionY, chunkZ);
         long sectionKey = SectionPosKey.packKey(chunkX, sectionY, chunkZ);
+        if (mesh.visibilityMask == SectionVisibility.ALL_VISIBLE) {
+            sectionVisibilityMasks.remove(sectionKey);
+        } else {
+            sectionVisibilityMasks.put(sectionKey, mesh.visibilityMask);
+        }
 
         int totalVerts = 0;
         if (mesh.passes != null) {
@@ -138,7 +145,7 @@ final class RegionStorageManager {
         RenderRegion region = regions.get(regionKey);
         if (totalVerts == 0) {
             if (region != null) {
-                removeSection(chunkX, sectionY, chunkZ, deferFrameId);
+                removeSectionGeometryOnly(regionKey, region, sectionKey, deferFrameId);
             }
             return;
         }
@@ -170,12 +177,17 @@ final class RegionStorageManager {
     }
 
     void removeSection(int chunkX, int sectionY, int chunkZ, long deferFrameId) {
+        long sectionKey = SectionPosKey.packKey(chunkX, sectionY, chunkZ);
+        sectionVisibilityMasks.remove(sectionKey);
         long regionKey = RenderRegion.packRegionKey(chunkX, sectionY, chunkZ);
         RenderRegion region = regions.get(regionKey);
         if (region == null) {
             return;
         }
-        long sectionKey = SectionPosKey.packKey(chunkX, sectionY, chunkZ);
+        removeSectionGeometryOnly(regionKey, region, sectionKey, deferFrameId);
+    }
+
+    private void removeSectionGeometryOnly(long regionKey, RenderRegion region, long sectionKey, long deferFrameId) {
         boolean removed = region.removeSection(sectionKey, deferFrameId);
         if (removed) {
             if (visibleSectionCount > 0) {
@@ -213,7 +225,7 @@ final class RegionStorageManager {
         }
         long totalVram = 0L;
         for (RenderRegion r : regions.values()) {
-            totalVram += r.getCapacityVramBytes();
+            totalVram += r.getUsedVramBytes();
         }
         if (totalVram <= vramBudgetBytes) {
             return;
@@ -243,8 +255,12 @@ final class RegionStorageManager {
             if (r.lastUsedFrame >= frameNumber - 2 || visibleRegions.contains(r)) {
                 continue;
             }
-            totalVram -= r.getCapacityVramBytes();
+            totalVram -= r.getUsedVramBytes();
+            int beforeEvict = evictedSectionKeys.size();
             r.collectSectionKeys(evictedSectionKeys);
+            for (int k = beforeEvict, end = evictedSectionKeys.size(); k < end; k++) {
+                sectionVisibilityMasks.remove(evictedSectionKeys.getLong(k));
+            }
             long key = RenderRegion.packRegionKeyFromRegionCoords(r.regionX, r.regionY, r.regionZ);
             regions.remove(key);
             visibleRegions.remove(r);
@@ -308,6 +324,7 @@ final class RegionStorageManager {
         cachedRegion = null;
         cachedRegionKey = Long.MIN_VALUE;
         visibleRegions.clear();
+        sectionVisibilityMasks.clear();
         for (RenderRegion r : regions.values()) {
             r.destroy();
         }

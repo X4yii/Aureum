@@ -58,7 +58,7 @@ public interface ChunkRenderBackend {
 
     void beginVisibleCollection();
 
-    void acceptVisibleSection(int chunkX, int sectionY, int chunkZ, int facingMask);
+    int[] acceptVisibleSection(int chunkX, int sectionY, int chunkZ, int facingMask);
 
     void finishVisibleCollection(CameraState camera);
 
