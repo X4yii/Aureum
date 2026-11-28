@@ -10,6 +10,7 @@ public final class SmoothLightingEngine {
         final float[] ao = new float[4];
         final int[] bl = new int[4];
         final int[] sl = new int[4];
+        boolean valid = false;
     }
 
     private SmoothLightingEngine() {
@@ -48,6 +49,7 @@ public final class SmoothLightingEngine {
             return;
         }
         CornerScratch scratch = CORNER_SCRATCH.get();
+        scratch.valid = false;
         for (int v = 0; v < 4; v++) {
             int base = v * strideInts + posOff;
             float vx = Float.intBitsToFloat(data[base]);
@@ -111,10 +113,13 @@ public final class SmoothLightingEngine {
         float[] tmpAo = scratch.ao;
         int[] tmpBl = scratch.bl;
         int[] tmpSl = scratch.sl;
-        sampleCorner(slice, opaque18, nx, ny, nz, face, -1, -1, centerBl, centerSl, 0, tmpAo, tmpBl, tmpSl);
-        sampleCorner(slice, opaque18, nx, ny, nz, face, 1, -1, centerBl, centerSl, 1, tmpAo, tmpBl, tmpSl);
-        sampleCorner(slice, opaque18, nx, ny, nz, face, -1, 1, centerBl, centerSl, 2, tmpAo, tmpBl, tmpSl);
-        sampleCorner(slice, opaque18, nx, ny, nz, face, 1, 1, centerBl, centerSl, 3, tmpAo, tmpBl, tmpSl);
+        if (!scratch.valid) {
+            sampleCorner(slice, opaque18, nx, ny, nz, face, -1, -1, centerBl, centerSl, 0, tmpAo, tmpBl, tmpSl);
+            sampleCorner(slice, opaque18, nx, ny, nz, face, 1, -1, centerBl, centerSl, 1, tmpAo, tmpBl, tmpSl);
+            sampleCorner(slice, opaque18, nx, ny, nz, face, -1, 1, centerBl, centerSl, 2, tmpAo, tmpBl, tmpSl);
+            sampleCorner(slice, opaque18, nx, ny, nz, face, 1, 1, centerBl, centerSl, 3, tmpAo, tmpBl, tmpSl);
+            scratch.valid = true;
+        }
 
         outAo4[vIdx] = tmpAo[0] * w00 + tmpAo[1] * w10 + tmpAo[2] * w01 + tmpAo[3] * w11;
         outBl4[vIdx] = Math.round(tmpBl[0] * w00 + tmpBl[1] * w10 + tmpBl[2] * w01 + tmpBl[3] * w11);

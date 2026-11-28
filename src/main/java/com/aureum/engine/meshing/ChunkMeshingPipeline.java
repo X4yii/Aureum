@@ -78,7 +78,7 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
         this.fallback = fallback;
         int threads = Math.max(1, workerThreads);
         this.workerThreads = threads;
-        this.slicePool = new WorldSlice.Pool(threads * 6);
+        this.slicePool = new WorldSlice.Pool(Math.max(32, threads * 16) + threads);
 
         AtomicInteger threadId = new AtomicInteger(1);
         ThreadFactory factory = r -> {
@@ -214,6 +214,10 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
         return Math.max(0, pendingTaskCount.get());
     }
 
+    public int getCompletedQueueSize() {
+        return completedMeshes.size();
+    }
+
     public int getWorkerThreadCount() {
         return workerThreads;
     }
@@ -337,7 +341,15 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
                         for (int li = 0; li < LAYERS.length; li++) {
                             if ((layerMask & (1 << li)) != 0) {
                                 RenderPassType pass = QuadEncoder.toPassType(LAYERS[li]);
-                                FluidMesher.meshLiquid(slice, state, worldPos, lx, ly, lz, pass, fluidTint, encoder);
+                                try {
+                                    FluidMesher.meshLiquid(slice, state, worldPos, lx, ly, lz, pass, fluidTint, encoder);
+                                } catch (RuntimeException | LinkageError e) {
+                                    warnOnce(block, "meshLiquid", e);
+                                    if (fallback.markBlockRequiresMainThread(block)) {
+                                        needsMainThreadRetry = true;
+                                    }
+                                    fallback.recordFallbackBlock();
+                                }
                             }
                         }
                         continue;
@@ -345,8 +357,20 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
 
                     long rand = MathHelper.getPositionRandom(worldPos);
                     boolean useNeighborLight = state.useNeighborBrightness();
-                    int blockEmitLight = Math.max(0, Math.min(15, state.getLightValue(slice, worldPos))) * 17;
-                    Vec3d offset = state.getOffset(slice, worldPos);
+                    int blockEmitLight;
+                    Vec3d offset;
+                    try {
+                        blockEmitLight = Math.max(0, Math.min(15, state.getLightValue(slice, worldPos))) * 17;
+                        offset = state.getOffset(slice, worldPos);
+                    } catch (RuntimeException | LinkageError e) {
+                        warnOnce(block, "lightOrOffset", e);
+                        if (fallback.markBlockRequiresMainThread(block)) {
+                            needsMainThreadRetry = true;
+                        }
+                        fallback.recordFallbackBlock();
+                        blockEmitLight = 0;
+                        offset = Vec3d.ZERO;
+                    }
                     float ox = (float) offset.x;
                     float oy = (float) offset.y;
                     float oz = (float) offset.z;
@@ -357,7 +381,16 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
                         if (isOpaque && opaqueFull18[sliceIdx + faceSliceStep(face)]) {
                             continue;
                         }
-                        if (state.shouldSideBeRendered(slice, worldPos, face)) {
+                        try {
+                            if (state.shouldSideBeRendered(slice, worldPos, face)) {
+                                sideMask |= (1 << fi);
+                            }
+                        } catch (RuntimeException | LinkageError e) {
+                            warnOnce(block, "shouldSideBeRendered", e);
+                            if (fallback.markBlockRequiresMainThread(block)) {
+                                needsMainThreadRetry = true;
+                            }
+                            fallback.recordFallbackBlock();
                             sideMask |= (1 << fi);
                         }
                     }
@@ -764,9 +797,16 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
         return mask;
     }
 
+    private static final ClassValue<Boolean> EXTERNAL_CTM_CACHE = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            String name = type.getName();
+            return name.startsWith("team.chisel.ctm.") || name.contains(".ctm.");
+        }
+    };
+
     private static boolean isExternalCtmModel(IBakedModel model) {
-        String name = model.getClass().getName();
-        return name.startsWith("team.chisel.ctm.") || name.contains(".ctm.");
+        return EXTERNAL_CTM_CACHE.get(model.getClass());
     }
 
     private static int faceSliceStep(EnumFacing face) {

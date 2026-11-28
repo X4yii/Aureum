@@ -202,27 +202,46 @@ public final class WorldSlice implements IBlockAccess {
                     IBlockState state = centerData.get(lx, ly, lz);
                     blockStates[idx] = state;
                     Block block = state.getBlock();
-                    boolean hasTe = block != Blocks.AIR && block.hasTileEntity(state);
-                    tileEntityFlags[idx] = hasTe;
-                    boolean needsMainThread = hasTe || (fallback != null && fallback.requiresMainThreadCapture(block));
-                    if (needsMainThread && dispatcher != null && block != Blocks.AIR) {
-                        pos.setPos(baseX + lx, baseY + ly, baseZ + lz);
-                        PreCapturedBlock captured = preCaptureBlockOnClientThread(world, dispatcher, blockColors, state, pos);
-                        if (captured != null) {
-                            blockStates[idx] = captured.actualState();
-                            preCapturedBlocks.put(idx, captured);
+                    if (block == Blocks.AIR) {
+                        tileEntityFlags[idx] = false;
+                    } else {
+                        boolean hasTe = block.hasTileEntity(state);
+                        tileEntityFlags[idx] = hasTe;
+                        if ((hasTe || (fallback != null && fallback.requiresMainThreadCapture(block)))
+                                && dispatcher != null && state.getRenderType() == EnumBlockRenderType.MODEL) {
+                            pos.setPos(baseX + lx, baseY + ly, baseZ + lz);
+                            PreCapturedBlock captured = preCaptureBlockOnClientThread(world, dispatcher, blockColors, state, pos);
+                            if (captured != null) {
+                                blockStates[idx] = captured.actualState();
+                                preCapturedBlocks.put(idx, captured);
+                            }
                         }
                     }
-                    int nibIdx = yzNib | lx;
-                    if (centerBlRaw != null) {
-                        blockLight[idx] = readNibble(centerBlRaw, nibIdx);
-                    } else {
-                        blockLight[idx] = centerBlFallback != null ? (byte) centerBlFallback.get(lx, ly, lz) : 0;
+                }
+                if (centerBlRaw != null) {
+                    int byteBase = yzNib >>> 1;
+                    for (int p = 0; p < 8; p++) {
+                        int b = centerBlRaw[byteBase + p] & 0xFF;
+                        int idx0 = zBase + (p << 1) + 1;
+                        blockLight[idx0] = (byte) (b & 0xF);
+                        blockLight[idx0 + 1] = (byte) (b >>> 4);
                     }
-                    if (centerSlRaw != null) {
-                        skyLight[idx] = readNibble(centerSlRaw, nibIdx);
-                    } else {
-                        skyLight[idx] = centerSlFallback != null ? (byte) centerSlFallback.get(lx, ly, lz) : defaultSky;
+                } else {
+                    for (int lx = 0; lx < 16; lx++) {
+                        blockLight[zBase + lx + 1] = centerBlFallback != null ? (byte) centerBlFallback.get(lx, ly, lz) : 0;
+                    }
+                }
+                if (centerSlRaw != null) {
+                    int byteBase = yzNib >>> 1;
+                    for (int p = 0; p < 8; p++) {
+                        int b = centerSlRaw[byteBase + p] & 0xFF;
+                        int idx0 = zBase + (p << 1) + 1;
+                        skyLight[idx0] = (byte) (b & 0xF);
+                        skyLight[idx0 + 1] = (byte) (b >>> 4);
+                    }
+                } else {
+                    for (int lx = 0; lx < 16; lx++) {
+                        skyLight[zBase + lx + 1] = centerSlFallback != null ? (byte) centerSlFallback.get(lx, ly, lz) : defaultSky;
                     }
                 }
             }
@@ -347,7 +366,16 @@ public final class WorldSlice implements IBlockAccess {
                 try {
                     IBlockState extState = block.getExtendedState(actualState, world, pos);
                     it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap layerTints = null;
+                    int visibleFaceMask = 0;
                     for (int fi = 0; fi < FACINGS.length; fi++) {
+                        if (actualState.shouldSideBeRendered(world, pos, FACINGS[fi])) {
+                            visibleFaceMask |= (1 << fi);
+                        }
+                    }
+                    for (int fi = 0; fi < FACINGS.length; fi++) {
+                        if ((visibleFaceMask & (1 << fi)) == 0) {
+                            continue;
+                        }
                         List<BakedQuad> q = model.getQuads(extState, FACINGS[fi], rand);
                         if (q != null && !q.isEmpty()) {
                             List<BakedQuad> copy = List.copyOf(q);

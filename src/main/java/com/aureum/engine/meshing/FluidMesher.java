@@ -23,12 +23,33 @@ public final class FluidMesher {
     };
     private static final ConcurrentHashMap<Fluid, TextureAtlasSprite[]> FLUID_SPRITE_CACHE = new ConcurrentHashMap<>(32);
     private static final ThreadLocal<BlockPos.MutableBlockPos> SCRATCH_POS = ThreadLocal.withInitial(BlockPos.MutableBlockPos::new);
+    private static volatile TextureAtlasSprite[] cachedVanillaWater;
+    private static volatile TextureAtlasSprite[] cachedVanillaLava;
 
     private FluidMesher() {
     }
 
     public static void clearSpriteCache() {
         FLUID_SPRITE_CACHE.clear();
+        cachedVanillaWater = null;
+        cachedVanillaLava = null;
+    }
+
+    private static TextureAtlasSprite[] resolveVanillaFluidSprites(TextureMap atlas, boolean isLava) {
+        TextureAtlasSprite[] cached = isLava ? cachedVanillaLava : cachedVanillaWater;
+        if (cached != null) {
+            return cached;
+        }
+        TextureAtlasSprite[] loaded = new TextureAtlasSprite[]{
+                atlas.getAtlasSprite(isLava ? "minecraft:blocks/lava_still" : "minecraft:blocks/water_still"),
+                atlas.getAtlasSprite(isLava ? "minecraft:blocks/lava_flow" : "minecraft:blocks/water_flow")
+        };
+        if (isLava) {
+            cachedVanillaLava = loaded;
+        } else {
+            cachedVanillaWater = loaded;
+        }
+        return loaded;
     }
 
     private static TextureAtlasSprite[] resolveModFluidSprites(TextureMap atlas, Fluid fluid, boolean isLava) {
@@ -91,8 +112,9 @@ public final class FluidMesher {
                 }
             }
         } else {
-            stillSprite = atlas.getAtlasSprite(isLava ? "minecraft:blocks/lava_still" : "minecraft:blocks/water_still");
-            flowSprite = atlas.getAtlasSprite(isLava ? "minecraft:blocks/lava_flow" : "minecraft:blocks/water_flow");
+            TextureAtlasSprite[] vanilla = resolveVanillaFluidSprites(atlas, isLava);
+            stillSprite = vanilla[0];
+            flowSprite = vanilla[1];
         }
         encoder.recordSprite(stillSprite);
         encoder.recordSprite(flowSprite);
