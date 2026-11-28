@@ -78,6 +78,47 @@ public final class ChunkLoadScheduler {
         return true;
     }
 
+    public static int chunkRing(int cx, int cz, int camCx, int camCz) {
+        return Math.max(Math.abs(cx - camCx), Math.abs(cz - camCz));
+    }
+
+    public static boolean forEachRingChunk(int centerCx, int centerCz, int ring, RadialChunkPredicate predicate) {
+        if (ring <= 0) {
+            return predicate.test(centerCx, centerCz);
+        }
+        for (int dx = -ring; dx <= ring; dx++) {
+            if (!predicate.test(centerCx + dx, centerCz - ring)) {
+                return false;
+            }
+        }
+        for (int dz = -ring + 1; dz <= ring; dz++) {
+            if (!predicate.test(centerCx + ring, centerCz + dz)) {
+                return false;
+            }
+        }
+        for (int dx = ring - 1; dx >= -ring; dx--) {
+            if (!predicate.test(centerCx + dx, centerCz + ring)) {
+                return false;
+            }
+        }
+        for (int dz = ring - 1; dz >= -ring + 1; dz--) {
+            if (!predicate.test(centerCx - ring, centerCz + dz)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static double computeRingPriorityScore(
+            int ring,
+            double camX, double camY, double camZ,
+            double lookX, double lookY, double lookZ,
+            int chunkX, int sectionY, int chunkZ
+    ) {
+        double withinRing = computePriorityScore(camX, camY, camZ, lookX, lookY, lookZ, chunkX, sectionY, chunkZ);
+        return ring * 1_000_000.0 + Math.min(999_999.0, withinRing);
+    }
+
     public static int scanRadialWindow(
             int centerCx, int centerCz, int radius,
             int startCursor, int maxSteps,
@@ -182,9 +223,15 @@ public final class ChunkLoadScheduler {
     }
 
     public void collectDirtyCandidates(LongOpenHashSet dirtySections, double camX, double camY, double camZ) {
+        collectDirtyCandidates(dirtySections, camX, camY, camZ, Integer.MAX_VALUE);
+    }
+
+    public void collectDirtyCandidates(LongOpenHashSet dirtySections, double camX, double camY, double camZ, int maxInspect) {
         clear();
+        int limit = maxInspect > 0 ? maxInspect : Integer.MAX_VALUE;
+        int seen = 0;
         var it = dirtySections.iterator();
-        while (it.hasNext()) {
+        while (it.hasNext() && seen < limit) {
             long key = it.nextLong();
             int cx = SectionPosKey.unpackChunkX(key);
             int sy = SectionPosKey.unpackSectionY(key);
@@ -193,6 +240,7 @@ public final class ChunkLoadScheduler {
             double dy = ((sy << 4) + 8.0) - camY;
             double dz = ((cz << 4) + 8.0) - camZ;
             addCandidate(key, dx * dx + dy * dy + dz * dz);
+            seen++;
         }
         sortByScoreAscending();
     }
