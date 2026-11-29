@@ -21,8 +21,10 @@ public final class GpuLightVolume {
     private static final int GROUPS_X = OpacityVolumeGrid.SIZE_X / GROUP_SIZE;
     private static final int GROUPS_Y = OpacityVolumeGrid.SIZE_Y / GROUP_SIZE;
     private static final int GROUPS_Z = OpacityVolumeGrid.SIZE_Z / GROUP_SIZE;
-    private static final int PROPAGATION_PASSES = 14;
+    private static final int PROPAGATION_PASSES_MAX = 14;
+    private static final long REALTIME_MODE_INTERVAL_NS = 25_000_000L;
     private static final long FAST_MODE_INTERVAL_NS = 100_000_000L;
+    private static final int EMERGENCY_SHIFT_BLOCKS = 8;
 
     private final OpacityVolumeGrid opacityGrid = new OpacityVolumeGrid();
 
@@ -34,12 +36,12 @@ public final class GpuLightVolume {
     private int activeOutputTex = 0;
     private boolean initialized = false;
 
-    private long lastFastDispatchNs = 0L;
+    private long lastDispatchNs = 0L;
     private int lastLightCount = -1;
     private long lastLightHash = 0L;
-    private int lastRelOriginX = Integer.MIN_VALUE;
-    private int lastRelOriginY = Integer.MIN_VALUE;
-    private int lastRelOriginZ = Integer.MIN_VALUE;
+    private int lastGridOriginX = Integer.MIN_VALUE;
+    private int lastGridOriginY = Integer.MIN_VALUE;
+    private int lastGridOriginZ = Integer.MIN_VALUE;
 
     public void initialize() {
         if (initialized) {
@@ -89,29 +91,43 @@ public final class GpuLightVolume {
             return;
         }
 
+        long now = System.nanoTime();
+        long minIntervalNs = mode == AureumConfig.DynamicLightMode.FAST
+                ? FAST_MODE_INTERVAL_NS
+                : REALTIME_MODE_INTERVAL_NS;
+        int targetOx = camBlockX - OpacityVolumeGrid.HALF_X;
+        int targetOy = camBlockY - OpacityVolumeGrid.HALF_Y;
+        int targetOz = camBlockZ - OpacityVolumeGrid.HALF_Z;
+        boolean emergencyShift = lastGridOriginX == Integer.MIN_VALUE
+                || Math.abs(targetOx - lastGridOriginX) >= EMERGENCY_SHIFT_BLOCKS
+                || Math.abs(targetOy - lastGridOriginY) >= EMERGENCY_SHIFT_BLOCKS
+                || Math.abs(targetOz - lastGridOriginZ) >= EMERGENCY_SHIFT_BLOCKS;
+
+        if (lastLightCount > 0 && !emergencyShift && (now - lastDispatchNs) < minIntervalNs) {
+            return;
+        }
+
         boolean opacityUpdated = opacityGrid.updateForCamera(world, camBlockX, camBlockY, camBlockZ);
-        int relOx = opacityGrid.getOriginX() - camBlockX;
-        int relOy = opacityGrid.getOriginY() - camBlockY;
-        int relOz = opacityGrid.getOriginZ() - camBlockZ;
+        int gridOx = opacityGrid.getOriginX();
+        int gridOy = opacityGrid.getOriginY();
+        int gridOz = opacityGrid.getOriginZ();
+        int relOx = gridOx - camBlockX;
+        int relOy = gridOy - camBlockY;
+        int relOz = gridOz - camBlockZ;
         long lightHash = computeLightFingerprint(manager, activeCount);
 
         boolean stateChanged = opacityUpdated
                 || activeCount != lastLightCount
                 || lightHash != lastLightHash
-                || relOx != lastRelOriginX || relOy != lastRelOriginY || relOz != lastRelOriginZ;
+                || gridOx != lastGridOriginX
+                || gridOy != lastGridOriginY
+                || gridOz != lastGridOriginZ;
 
         if (!stateChanged) {
             return;
         }
 
-        long now = System.nanoTime();
-        if (mode == AureumConfig.DynamicLightMode.FAST
-                && !opacityUpdated
-                && activeCount == lastLightCount
-                && relOx == lastRelOriginX && relOy == lastRelOriginY && relOz == lastRelOriginZ
-                && (now - lastFastDispatchNs) < FAST_MODE_INTERVAL_NS) {
-            return;
-        }
+        int passes = computePropagationPasses(manager, activeCount);
 
         int readTex = lightTexA;
         int writeTex = lightTexB;
@@ -133,7 +149,7 @@ public final class GpuLightVolume {
                 GL42.glMemoryBarrier(GL42.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
 
                 GL20.glUseProgram(propagateProgram);
-                for (int pass = 0; pass < PROPAGATION_PASSES; pass++) {
+                for (int pass = 0; pass < passes; pass++) {
                     GL42.glBindImageTexture(1, readTex, 0, true, 0, GL15.GL_READ_ONLY, GL30.GL_R16F);
                     GL42.glBindImageTexture(2, writeTex, 0, true, 0, GL15.GL_WRITE_ONLY, GL30.GL_R16F);
                     GL43.glDispatchCompute(GROUPS_X, GROUPS_Y, GROUPS_Z);
@@ -151,21 +167,33 @@ public final class GpuLightVolume {
             }
         }
 
-        lastFastDispatchNs = now;
+        lastDispatchNs = now;
         lastLightCount = activeCount;
         lastLightHash = lightHash;
-        lastRelOriginX = relOx;
-        lastRelOriginY = relOy;
-        lastRelOriginZ = relOz;
+        lastGridOriginX = gridOx;
+        lastGridOriginY = gridOy;
+        lastGridOriginZ = gridOz;
+    }
+
+    public static int computePropagationPasses(DynamicLightManager manager, int count) {
+        float maxLevel = 0.0f;
+        for (int i = 0; i < count; i++) {
+            float lv = manager.getLightLevel(i);
+            if (lv > maxLevel) {
+                maxLevel = lv;
+            }
+        }
+        int needed = (int) Math.ceil(maxLevel);
+        return Math.max(4, Math.min(PROPAGATION_PASSES_MAX, needed));
     }
 
     private static long computeLightFingerprint(DynamicLightManager manager, int count) {
         long h = 0x9E3779B97F4A7C15L ^ count;
         for (int i = 0; i < count; i++) {
-            int qx = (int) Math.floor(manager.getPosX(i) * 16.0);
-            int qy = (int) Math.floor(manager.getPosY(i) * 16.0);
-            int qz = (int) Math.floor(manager.getPosZ(i) * 16.0);
-            int lv = Math.round(manager.getLightLevel(i) * 16.0f);
+            int qx = (int) Math.floor(manager.getPosX(i) * 4.0);
+            int qy = (int) Math.floor(manager.getPosY(i) * 4.0);
+            int qz = (int) Math.floor(manager.getPosZ(i) * 4.0);
+            int lv = Math.round(manager.getLightLevel(i) * 4.0f);
             h = (h * 31L) ^ ((long) qx * 0x9E3779B1L) ^ ((long) qy * 0x85EBCA77L) ^ ((long) qz * 0xC2B2AE3DL) ^ lv;
         }
         return h;
@@ -175,21 +203,19 @@ public final class GpuLightVolume {
         if (!initialized) {
             return;
         }
-        int prevActive = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
         setActiveTextureUnit(GL13.GL_TEXTURE0 + DYN_LIGHT_TEX_UNIT);
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, activeOutputTex != 0 ? activeOutputTex : lightTexA);
         setActiveTextureUnit(GL13.GL_TEXTURE0 + OPACITY_TEX_UNIT);
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, opacityGrid.getTextureId());
-        setActiveTextureUnit(prevActive);
+        setActiveTextureUnit(GL13.GL_TEXTURE0);
     }
 
     public void unbindTexturesForSampling() {
-        int prevActive = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
         setActiveTextureUnit(GL13.GL_TEXTURE0 + DYN_LIGHT_TEX_UNIT);
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
         setActiveTextureUnit(GL13.GL_TEXTURE0 + OPACITY_TEX_UNIT);
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
-        setActiveTextureUnit(prevActive);
+        setActiveTextureUnit(GL13.GL_TEXTURE0);
     }
 
     private static void setActiveTextureUnit(int unit) {
@@ -209,7 +235,10 @@ public final class GpuLightVolume {
         opacityGrid.invalidate();
         lastLightCount = -1;
         lastLightHash = 0L;
-        lastFastDispatchNs = 0L;
+        lastDispatchNs = 0L;
+        lastGridOriginX = Integer.MIN_VALUE;
+        lastGridOriginY = Integer.MIN_VALUE;
+        lastGridOriginZ = Integer.MIN_VALUE;
     }
 
     public void destroy() {
@@ -234,10 +263,15 @@ public final class GpuLightVolume {
         initialized = false;
         lastLightCount = -1;
         lastLightHash = 0L;
+        lastDispatchNs = 0L;
+        lastGridOriginX = Integer.MIN_VALUE;
+        lastGridOriginY = Integer.MIN_VALUE;
+        lastGridOriginZ = Integer.MIN_VALUE;
     }
 
     private static int createLightTexture3D() {
         int tex = GL11.glGenTextures();
+        setActiveTextureUnit(GL13.GL_TEXTURE0);
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, tex);
         GL42.glTexStorage3D(GL12.GL_TEXTURE_3D, 1, GL30.GL_R16F,
                 OpacityVolumeGrid.SIZE_X, OpacityVolumeGrid.SIZE_Y, OpacityVolumeGrid.SIZE_Z);

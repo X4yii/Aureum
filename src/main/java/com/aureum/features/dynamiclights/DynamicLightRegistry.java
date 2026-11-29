@@ -37,7 +37,6 @@ public final class DynamicLightRegistry {
         registerEntityProvider(EntityMagmaCube.class, e -> 8);
         registerEntityProvider(EntityTNTPrimed.class, e -> 10);
         registerEntityProvider(EntityCreeper.class, e -> ((EntityCreeper) e).getCreeperState() > 0 ? 8 : 0);
-        registerEntityProvider(EntityXPOrb.class, e -> 4);
         registerEntityProvider(net.minecraft.entity.projectile.EntityFireball.class, e -> 15);
         registerEntityProvider(net.minecraft.entity.item.EntityFireworkRocket.class, e -> 10);
         registerEntityProvider(net.minecraft.entity.projectile.EntitySpectralArrow.class, e -> 10);
@@ -153,27 +152,32 @@ public final class DynamicLightRegistry {
         }
         ensureItemDefaults();
         Item item = stack.getItem();
-        if (!item.isDamageable() && !stack.hasCapability(CapabilityFluidHandler.FLUID_HANDLER_ITEM_CAPABILITY, null)) {
-            int meta = stack.getMetadata();
+        boolean checkFluid = !(item instanceof ItemBlock)
+                && !(item instanceof net.minecraft.item.ItemSword)
+                && !(item instanceof net.minecraft.item.ItemTool)
+                && !(item instanceof net.minecraft.item.ItemBow)
+                && !(item instanceof net.minecraft.item.ItemArmor);
+        if (!checkFluid || !stack.hasCapability(CapabilityFluidHandler.FLUID_HANDLER_ITEM_CAPABILITY, null)) {
+            int meta = item.isDamageable() ? 0 : stack.getMetadata();
             synchronized (ITEM_LIGHT_CACHE) {
                 Int2IntOpenHashMap byMeta = ITEM_LIGHT_CACHE.get(item);
                 if (byMeta != null && byMeta.containsKey(meta)) {
                     return byMeta.get(meta);
                 }
             }
-            int computed = computeItemLightLevel(stack, item);
+            int computed = computeItemLightLevel(stack, item, false);
             synchronized (ITEM_LIGHT_CACHE) {
                 Int2IntOpenHashMap byMeta = ITEM_LIGHT_CACHE.computeIfAbsent(item, k -> new Int2IntOpenHashMap(4));
                 byMeta.put(meta, computed);
             }
             return computed;
         }
-        return computeItemLightLevel(stack, item);
+        return computeItemLightLevel(stack, item, true);
     }
 
     @SuppressWarnings("deprecation")
-    private static int computeItemLightLevel(ItemStack stack, Item item) {
-        if (stack.hasCapability(CapabilityFluidHandler.FLUID_HANDLER_ITEM_CAPABILITY, null)) {
+    private static int computeItemLightLevel(ItemStack stack, Item item, boolean hasFluidCap) {
+        if (hasFluidCap) {
             int fluidLum = getFluidLuminosity(stack);
             if (fluidLum > 0) {
                 return fluidLum;

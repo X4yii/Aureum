@@ -7,8 +7,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.entity.Entity;
 import net.minecraft.item.ItemStack;
-import net.minecraft.util.ClassInheritanceMultiMap;
-import net.minecraft.world.chunk.Chunk;
+
+import java.util.List;
 
 public final class DynamicLightManager {
     public static final int MAX_LIGHTS = EngineConstants.MAX_DYNAMIC_LIGHTS;
@@ -62,31 +62,16 @@ public final class DynamicLightManager {
             }
         }
 
-        int camCx = camera.chunkX();
-        int camCz = camera.chunkZ();
-        int minSy = Math.max(0, ((int) Math.floor(camY - MAX_COLLECT_DIST)) >> EngineConstants.SECTION_SHIFT);
-        int maxSy = Math.min(EngineConstants.WORLD_SECTIONS_Y - 1, ((int) Math.floor(camY + MAX_COLLECT_DIST)) >> EngineConstants.SECTION_SHIFT);
-
-        var provider = world.getChunkProvider();
-        for (int cz = camCz - COLLECT_CHUNK_RADIUS; cz <= camCz + COLLECT_CHUNK_RADIUS; cz++) {
-            for (int cx = camCx - COLLECT_CHUNK_RADIUS; cx <= camCx + COLLECT_CHUNK_RADIUS; cx++) {
-                Chunk chunk = provider.getLoadedChunk(cx, cz);
-                if (chunk == null || chunk.isEmpty()) {
-                    continue;
-                }
-                ClassInheritanceMultiMap<Entity>[] lists = chunk.getEntityLists();
-                for (int sy = minSy; sy <= maxSy; sy++) {
-                    if (sy >= lists.length || lists[sy].isEmpty()) {
-                        continue;
-                    }
-                    for (Entity e : lists[sy]) {
-                        if (e == null || e.isDead || e == viewEntity) {
-                            continue;
-                        }
-                        tryCollectEntityLight(e, camX, camY, camZ, frustum, partialTicks, limit);
-                    }
-                }
+        List<Entity> loaded = world.loadedEntityList;
+        if (loaded == null || loaded.isEmpty()) {
+            return;
+        }
+        for (int i = 0, n = loaded.size(); i < n; i++) {
+            Entity e = loaded.get(i);
+            if (e == null || e.isDead || e == viewEntity) {
+                continue;
             }
+            tryCollectEntityLight(e, camX, camY, camZ, frustum, partialTicks, limit);
         }
     }
 
@@ -97,10 +82,6 @@ public final class DynamicLightManager {
             double partialTicks,
             int limit
     ) {
-        int level = getEntityLightLevel(e);
-        if (level <= 0) {
-            return;
-        }
         double ex = e.lastTickPosX + (e.posX - e.lastTickPosX) * partialTicks;
         double ey = e.lastTickPosY + (e.posY - e.lastTickPosY) * partialTicks + ENTITY_FEET_Y_OFFSET;
         double ez = e.lastTickPosZ + (e.posZ - e.lastTickPosZ) * partialTicks;
@@ -112,6 +93,10 @@ public final class DynamicLightManager {
         }
         double d2 = dx * dx + dy * dy + dz * dz;
         if (d2 > MAX_COLLECT_DIST_SQ) {
+            return;
+        }
+        int level = getEntityLightLevel(e);
+        if (level <= 0) {
             return;
         }
         if (!isLightInFrustum(frustum, dx, dy, dz, d2)) {

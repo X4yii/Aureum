@@ -3,14 +3,6 @@ package com.aureum.features.dynamiclights;
 import net.minecraft.entity.Entity;
 
 public final class DynamicLightSampler {
-    private static final float[][] SHADOW_FILTER_OFFSETS = {
-            {0.0f, 0.0f, 0.0f},
-            {0.45f, 0.0f, 0.0f},
-            {-0.45f, 0.0f, 0.0f},
-            {0.0f, 0.0f, 0.45f},
-            {0.0f, 0.0f, -0.45f}
-    };
-
     private DynamicLightSampler() {
     }
 
@@ -52,59 +44,16 @@ public final class DynamicLightSampler {
         }
         float maxLight = 0.0f;
         for (int i = 0; i < activeCount; i++) {
-            double lx = posX[i];
-            double ly = posY[i];
-            double lz = posZ[i];
-            double adx = Math.abs(lx - x);
-            double ady = Math.abs(ly - y);
-            double adz = Math.abs(lz - z);
+            double adx = Math.abs(posX[i] - x);
+            double ady = Math.abs(posY[i] - y);
+            double adz = Math.abs(posZ[i] - z);
             float effectiveDist = Math.max(0.0f, (float) (adx + ady + adz) - 0.5f);
-            float contrib = Math.max(0.0f, lightLevel[i] - effectiveDist);
-            if (contrib <= maxLight) {
-                continue;
+            float contrib = lightLevel[i] - effectiveDist;
+            if (contrib > maxLight) {
+                maxLight = contrib;
             }
-            if (opacityGrid != null) {
-                contrib = applyCornerTolerantOcclusion(opacityGrid, lx, ly, lz, x, y, z, contrib, maxLight);
-                if (contrib <= maxLight) {
-                    continue;
-                }
-            }
-            maxLight = contrib;
         }
         return Math.max(0.0f, Math.min(15.0f, maxLight));
-    }
-
-    private static float applyCornerTolerantOcclusion(
-            OpacityVolumeGrid opacityGrid,
-            double lx, double ly, double lz,
-            double x, double y, double z,
-            float baseContrib,
-            float currentMax
-    ) {
-        if (baseContrib <= currentMax) {
-            return 0.0f;
-        }
-        float sum = 0.0f;
-        int validSamples = 0;
-        for (int i = 0; i < SHADOW_FILTER_OFFSETS.length; i++) {
-            float[] offset = SHADOW_FILTER_OFFSETS[i];
-            double sx = x + offset[0];
-            double sy = y + offset[1];
-            double sz = z + offset[2];
-            if (i > 0) {
-                int bx = (int) Math.floor(sx);
-                int by = (int) Math.floor(sy);
-                int bz = (int) Math.floor(sz);
-                if (opacityGrid.getVoxelOpacityWorld(bx, by, bz) >= OpacityVolumeGrid.SOLID_OPACITY) {
-                    continue;
-                }
-            }
-            int atten = opacityGrid.computeRayOpacityAttenuation(lx, ly, lz, sx, sy, sz);
-            float sample = atten >= OpacityVolumeGrid.SOLID_OPACITY ? 0.0f : Math.max(0.0f, baseContrib - atten);
-            sum += sample;
-            validSamples++;
-        }
-        return validSamples > 0 ? (sum / validSamples) : 0.0f;
     }
 
     public static int combineLightmapCoord(int baseCombined, int dynCoord) {

@@ -13,6 +13,7 @@ public final class UniformLightBuffer {
     private static final float INV_15 = 1.0f / 15.0f;
 
     private final PersistentGlBuffer buffer = new PersistentGlBuffer();
+    private final boolean[] slotNeedsZeroWrite = new boolean[FRAMES_IN_FLIGHT];
     private int activeFrameSlot = 0;
 
     public void initialize() {
@@ -21,6 +22,7 @@ public final class UniformLightBuffer {
         }
         long totalBytes = (long) SLOT_STRIDE_BYTES * FRAMES_IN_FLIGHT;
         buffer.allocate(GL31.GL_UNIFORM_BUFFER, totalBytes);
+        java.util.Arrays.fill(slotNeedsZeroWrite, true);
     }
 
     public void beginFrame(int frameSlot) {
@@ -36,6 +38,9 @@ public final class UniformLightBuffer {
             return;
         }
         int count = manager != null ? Math.min(DynamicLightManager.MAX_LIGHTS, manager.getActiveCount()) : 0;
+        if (count == 0 && !slotNeedsZeroWrite[activeFrameSlot]) {
+            return;
+        }
         long baseAddr = buffer.getMappedAddress() + getCurrentSlotByteOffset();
 
         MemoryUtil.memPutInt(baseAddr, count);
@@ -65,6 +70,8 @@ public final class UniformLightBuffer {
             MemoryUtil.memPutFloat(cOff + 8L, 0.0f);
             MemoryUtil.memPutFloat(cOff + 12L, 0.0f);
         }
+        buffer.flushRange(getCurrentSlotByteOffset(), count > 0 ? UBO_BYTES : 16L);
+        slotNeedsZeroWrite[activeFrameSlot] = count > 0;
     }
 
     public int getBufferId() {

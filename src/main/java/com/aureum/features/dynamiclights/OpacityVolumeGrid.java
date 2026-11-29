@@ -22,6 +22,8 @@ public final class OpacityVolumeGrid {
     public static final int VOXEL_COUNT = SIZE_X * SIZE_Y * SIZE_Z;
     public static final int SOLID_OPACITY = 15;
 
+    public static final int SHIFT_HYSTERESIS_BLOCKS = 2;
+
     private final byte[] opacity = new byte[VOXEL_COUNT];
     private final byte[] shiftScratch = new byte[VOXEL_COUNT];
     private final BlockPos.MutableBlockPos scratchPos = new BlockPos.MutableBlockPos();
@@ -40,6 +42,8 @@ public final class OpacityVolumeGrid {
         }
         uploadBuffer = MemoryUtil.memAlloc(VOXEL_COUNT);
         textureId = GL11.glGenTextures();
+        net.minecraft.client.renderer.GlStateManager.setActiveTexture(org.lwjgl.opengl.GL13.GL_TEXTURE0);
+        org.lwjgl.opengl.GL13.glActiveTexture(org.lwjgl.opengl.GL13.GL_TEXTURE0);
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, textureId);
         GL42.glTexStorage3D(GL12.GL_TEXTURE_3D, 1, GL30.GL_R8UI, SIZE_X, SIZE_Y, SIZE_Z);
         GL11.glTexParameteri(GL12.GL_TEXTURE_3D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
@@ -71,7 +75,9 @@ public final class OpacityVolumeGrid {
             int dx = targetOx - originX;
             int dy = targetOy - originY;
             int dz = targetOz - originZ;
-            if (dx != 0 || dy != 0 || dz != 0) {
+            if (Math.abs(dx) >= SHIFT_HYSTERESIS_BLOCKS
+                    || Math.abs(dy) >= SHIFT_HYSTERESIS_BLOCKS
+                    || Math.abs(dz) >= SHIFT_HYSTERESIS_BLOCKS) {
                 if (Math.abs(dx) >= SIZE_X || Math.abs(dy) >= SIZE_Y || Math.abs(dz) >= SIZE_Z) {
                     originX = targetOx;
                     originY = targetOy;
@@ -93,6 +99,8 @@ public final class OpacityVolumeGrid {
             uploadBuffer.put(opacity, 0, VOXEL_COUNT);
             uploadBuffer.flip();
             try (var ignored = com.aureum.engine.backend.GLStateTracker.pushPixelUnpackState()) {
+                net.minecraft.client.renderer.GlStateManager.setActiveTexture(org.lwjgl.opengl.GL13.GL_TEXTURE0);
+                org.lwjgl.opengl.GL13.glActiveTexture(org.lwjgl.opengl.GL13.GL_TEXTURE0);
                 GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1);
                 GL11.glBindTexture(GL12.GL_TEXTURE_3D, textureId);
                 GL12.glTexSubImage3D(
