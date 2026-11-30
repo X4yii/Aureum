@@ -9,11 +9,10 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.client.particle.Particle;
 import net.minecraft.client.particle.ParticleManager;
 import net.minecraft.client.renderer.BufferBuilder;
+import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.entity.Entity;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ParticleManager.class)
 public abstract class MixinParticleManager {
@@ -60,16 +59,22 @@ public abstract class MixinParticleManager {
         original.call(particle, buffer, entityIn, partialTicks, rotationX, rotationZ, rotationYZ, rotationXY, rotationXZ);
     }
 
-    @Inject(
+    @WrapOperation(
             method = "renderParticles",
             require = 0,
             at = @At(
                     value = "INVOKE",
-                    target = "Lnet/minecraft/client/renderer/Tessellator;draw()V",
-                    shift = At.Shift.AFTER
+                    target = "Lnet/minecraft/client/renderer/Tessellator;draw()V"
             )
     )
-    private void aureum$flushParticleLayer(Entity entityIn, float partialTicks, CallbackInfo ci) {
+    private void aureum$drawAndFlushParticleLayer(Tessellator tessellator, Operation<Void> original) {
+        BufferBuilder buf = tessellator.getBuffer();
+        if (buf.getVertexCount() > 0) {
+            original.call(tessellator);
+        } else {
+            buf.finishDrawing();
+            buf.reset();
+        }
         FastParticleRenderer.getInstance().flushLayer();
     }
 }

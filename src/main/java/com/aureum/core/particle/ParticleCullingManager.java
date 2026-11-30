@@ -16,6 +16,9 @@ public final class ParticleCullingManager {
     private static int culledCount = 0;
     private static int lastFrameRendered = 0;
     private static int lastFrameCulled = 0;
+    private static boolean cachedActive = false;
+    private static FrustumCuller cachedFrustum = null;
+    private static double cachedMaxDistSq = MIN_PARTICLE_DIST * MIN_PARTICLE_DIST;
 
     private ParticleCullingManager() {
     }
@@ -25,24 +28,20 @@ public final class ParticleCullingManager {
         lastFrameCulled = culledCount;
         renderedCount = 0;
         culledCount = 0;
-    }
-
-    public static boolean shouldRender(Particle particle, Entity viewEntity) {
-        if (particle == null || viewEntity == null) {
-            return true;
-        }
         AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
-        if (!renderer.isActive()) {
-            return true;
-        }
-        FrustumCuller frustum = renderer.getFrustumCuller();
-        if (frustum == null) {
-            return true;
-        }
+        cachedActive = renderer.isActive();
+        cachedFrustum = cachedActive ? renderer.getFrustumCuller() : null;
         Minecraft mc = Minecraft.getMinecraft();
         double maxDist = mc != null && mc.gameSettings != null
                 ? Math.max(MIN_PARTICLE_DIST, mc.gameSettings.renderDistanceChunks * 12.0)
                 : MIN_PARTICLE_DIST;
+        cachedMaxDistSq = maxDist * maxDist;
+    }
+
+    public static boolean shouldRender(Particle particle, Entity viewEntity) {
+        if (particle == null || viewEntity == null || !cachedActive || cachedFrustum == null) {
+            return true;
+        }
         AxisAlignedBB box = particle.getBoundingBox();
         double minX = box.minX;
         double minY = box.minY;
@@ -66,8 +65,8 @@ public final class ParticleCullingManager {
                 minX, minY, minZ,
                 maxX, maxY, maxZ,
                 Particle.interpPosX, Particle.interpPosY, Particle.interpPosZ,
-                maxDist * maxDist,
-                frustum
+                cachedMaxDistSq,
+                cachedFrustum
         );
         if (visible) {
             renderedCount++;

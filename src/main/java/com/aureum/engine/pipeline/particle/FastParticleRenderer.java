@@ -97,6 +97,7 @@ public final class FastParticleRenderer {
     private final float[] mvp = new float[16];
     private float layerRotX, layerRotZ, layerRotYZ, layerRotXY, layerRotXZ;
     private int queuedCount = 0;
+    private boolean wroteParticlesThisFrame = false;
 
     private FastParticleRenderer() {
     }
@@ -110,22 +111,15 @@ public final class FastParticleRenderer {
     }
 
     public void beginFrame() {
-        if (initialized) {
-            if (syncManager.isFrameOpen()) {
-                syncManager.finishFrame();
-            }
-            if (!syncManager.waitForCurrentSlot()) {
-                return;
-            }
-            syncManager.beginFrame();
-        }
         instanceCursor = 0;
         queuedCount = 0;
+        wroteParticlesThisFrame = false;
     }
 
     public void finishFrame() {
-        if (initialized && syncManager.isFrameOpen()) {
+        if (initialized && wroteParticlesThisFrame && syncManager.isFrameOpen()) {
             syncManager.finishFrame();
+            wroteParticlesThisFrame = false;
         }
     }
 
@@ -162,7 +156,16 @@ public final class FastParticleRenderer {
             if (initFailed) {
                 return false;
             }
+        }
+        if (!wroteParticlesThisFrame) {
+            if (syncManager.isFrameOpen()) {
+                syncManager.finishFrame();
+            }
+            if (!syncManager.waitForCurrentSlot()) {
+                return false;
+            }
             syncManager.beginFrame();
+            wroteParticlesThisFrame = true;
         }
         if (!syncManager.isFrameOpen() || instanceCursor >= MAX_INSTANCES_PER_FRAME) {
             return false;
@@ -299,7 +302,7 @@ public final class FastParticleRenderer {
         int startInstance = instanceCursor - count;
         queuedCount = 0;
 
-        GlMatrixCapture.captureMvp(mvp);
+        GlMatrixCapture.copyLastMvp(mvp);
         AureumWorldRenderer aureum = AureumWorldRenderer.getInstance();
         aureum.ensureFogCapturedForFrame();
         Minecraft mc = Minecraft.getMinecraft();
@@ -333,33 +336,27 @@ public final class FastParticleRenderer {
                 if (uHasDynLights >= 0) {
                     GL20.glUniform1i(uHasDynLights, dynLightsBound ? 1 : 0);
                 }
-                if (uDynLightGrid >= 0) {
-                    GL20.glUniform1i(uDynLightGrid, GpuLightVolume.DYN_LIGHT_TEX_UNIT);
+                if (dynLightsBound) {
+                    if (uLightGridRelOrigin >= 0 && opGrid != null) {
+                        GL20.glUniform3i(
+                                uLightGridRelOrigin,
+                                lightCoords.getGridRelOriginX(),
+                                lightCoords.getGridRelOriginY(),
+                                lightCoords.getGridRelOriginZ()
+                        );
+                    }
+                    if (uParticleToCamBlock >= 0) {
+                        GL20.glUniform3f(
+                                uParticleToCamBlock,
+                                lightCoords.getCamRelOffsetX(),
+                                lightCoords.getCamRelOffsetY(),
+                                lightCoords.getCamRelOffsetZ()
+                        );
+                    }
+                    if (uSmoothLight >= 0) {
+                        GL20.glUniform1i(uSmoothLight, mc.gameSettings.ambientOcclusion != 0 ? 1 : 0);
+                    }
                 }
-                if (uOpacityGrid >= 0) {
-                    GL20.glUniform1i(uOpacityGrid, GpuLightVolume.OPACITY_TEX_UNIT);
-                }
-                if (uLightGridRelOrigin >= 0 && opGrid != null) {
-                    GL20.glUniform3i(
-                            uLightGridRelOrigin,
-                            lightCoords.getGridRelOriginX(),
-                            lightCoords.getGridRelOriginY(),
-                            lightCoords.getGridRelOriginZ()
-                    );
-                }
-                if (uParticleToCamBlock >= 0) {
-                    GL20.glUniform3f(
-                            uParticleToCamBlock,
-                            lightCoords.getCamRelOffsetX(),
-                            lightCoords.getCamRelOffsetY(),
-                            lightCoords.getCamRelOffsetZ()
-                    );
-                }
-                if (uSmoothLight >= 0) {
-                    GL20.glUniform1i(uSmoothLight, mc.gameSettings.ambientOcclusion != 0 ? 1 : 0);
-                }
-                GL20.glUniform1i(uAtlas, 0);
-                GL20.glUniform1i(uLightmap, 1);
 
                 FogStateController fog = aureum.getFogController();
                 int fogMode = fog.getActiveMode();
@@ -373,6 +370,7 @@ public final class FastParticleRenderer {
 
                 int slotIndex = syncManager.getCurrentFrameSlot();
                 int baseInstance = slotIndex * MAX_INSTANCES_PER_FRAME + startInstance;
+                instanceVbo.flushRange((long) baseInstance * INSTANCE_STRIDE_BYTES, (long) count * INSTANCE_STRIDE_BYTES);
                 GL30.glBindVertexArray(vaoId);
                 GL42.glDrawElementsInstancedBaseInstance(GL11.GL_TRIANGLES, 6, GL11.GL_UNSIGNED_INT, 0L, count, baseInstance);
             } finally {
@@ -420,6 +418,21 @@ public final class FastParticleRenderer {
             uFogColor = GL20.glGetUniformLocation(programId, "uFogColor");
             uAtlas = GL20.glGetUniformLocation(programId, "uAtlas");
             uLightmap = GL20.glGetUniformLocation(programId, "uLightmap");
+
+            GL20.glUseProgram(programId);
+            if (uAtlas >= 0) {
+                GL20.glUniform1i(uAtlas, 0);
+            }
+            if (uLightmap >= 0) {
+                GL20.glUniform1i(uLightmap, 1);
+            }
+            if (uDynLightGrid >= 0) {
+                GL20.glUniform1i(uDynLightGrid, GpuLightVolume.DYN_LIGHT_TEX_UNIT);
+            }
+            if (uOpacityGrid >= 0) {
+                GL20.glUniform1i(uOpacityGrid, GpuLightVolume.OPACITY_TEX_UNIT);
+            }
+            GL20.glUseProgram(0);
 
             long totalBytes = (long) MAX_INSTANCES_PER_FRAME * INSTANCE_STRIDE_BYTES * EngineConstants.FRAMES_IN_FLIGHT;
             instanceVbo.allocate(GL15.GL_ARRAY_BUFFER, totalBytes);

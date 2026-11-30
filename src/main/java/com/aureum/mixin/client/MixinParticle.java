@@ -4,12 +4,11 @@ import com.aureum.AureumMod;
 import com.aureum.engine.AureumWorldRenderer;
 import com.aureum.engine.pipeline.particle.FastParticleRenderer;
 import com.aureum.engine.pipeline.particle.ParticleAccessor;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import net.minecraft.client.particle.Particle;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(Particle.class)
 public abstract class MixinParticle {
@@ -20,13 +19,15 @@ public abstract class MixinParticle {
     @Unique
     private int aureum$cachedBlockZ = Integer.MIN_VALUE;
     @Unique
+    private int aureum$cachedAge = Integer.MIN_VALUE;
+    @Unique
     private int aureum$cachedStaticLight = 0;
 
-    @Inject(method = "getBrightnessForRender", at = @At("HEAD"), cancellable = true, require = 0)
-    private void aureum$useCachedLight(float partialTick, CallbackInfoReturnable<Integer> cir) {
+    @WrapMethod(method = "getBrightnessForRender", require = 0)
+    private int aureum$wrapBrightnessForRender(float partialTick, Operation<Integer> original) {
         AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
         if (!renderer.isActive()) {
-            return;
+            return original.call(partialTick);
         }
         ParticleAccessor acc = (ParticleAccessor) this;
         double px = acc.aureum$getPosX();
@@ -35,45 +36,36 @@ public abstract class MixinParticle {
         int bx = (int) Math.floor(px);
         int by = (int) Math.floor(py);
         int bz = (int) Math.floor(pz);
+        int age = acc.aureum$getParticleAge();
         if (bx == aureum$cachedBlockX && by == aureum$cachedBlockY && bz == aureum$cachedBlockZ
-                && (acc.aureum$getParticleAge() & 3) != 0) {
+                && age >= aureum$cachedAge && (age - aureum$cachedAge) < 4) {
             if (isGpuInstancedParticle(this)) {
-                cir.setReturnValue(aureum$cachedStaticLight);
-                return;
+                return aureum$cachedStaticLight;
             }
             double ix = acc.aureum$getPrevPosX() + (px - acc.aureum$getPrevPosX()) * partialTick;
             double iy = acc.aureum$getPrevPosY() + (py - acc.aureum$getPrevPosY()) * partialTick;
             double iz = acc.aureum$getPrevPosZ() + (pz - acc.aureum$getPrevPosZ()) * partialTick;
-            cir.setReturnValue(applyDynamicLight(aureum$cachedStaticLight, ix, iy, iz));
-            return;
+            return applyDynamicLight(aureum$cachedStaticLight, ix, iy, iz);
         }
+        int baseLight;
         renderer.setSamplingStaticLightOnly(true);
-    }
-
-    @Inject(method = "getBrightnessForRender", at = @At("RETURN"), cancellable = true, require = 0)
-    private void aureum$cacheAndApplyDynamicLight(float partialTick, CallbackInfoReturnable<Integer> cir) {
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
-        renderer.setSamplingStaticLightOnly(false);
-
-        ParticleAccessor acc = (ParticleAccessor) this;
-        double px = acc.aureum$getPosX();
-        double py = acc.aureum$getPosY();
-        double pz = acc.aureum$getPosZ();
-        int baseLight = cir.getReturnValueI();
-        aureum$cachedBlockX = (int) Math.floor(px);
-        aureum$cachedBlockY = (int) Math.floor(py);
-        aureum$cachedBlockZ = (int) Math.floor(pz);
+        try {
+            baseLight = original.call(partialTick);
+        } finally {
+            renderer.setSamplingStaticLightOnly(false);
+        }
+        aureum$cachedBlockX = bx;
+        aureum$cachedBlockY = by;
+        aureum$cachedBlockZ = bz;
+        aureum$cachedAge = age;
         aureum$cachedStaticLight = baseLight;
         if (isGpuInstancedParticle(this)) {
-            return;
+            return baseLight;
         }
         double ix = acc.aureum$getPrevPosX() + (px - acc.aureum$getPrevPosX()) * partialTick;
         double iy = acc.aureum$getPrevPosY() + (py - acc.aureum$getPrevPosY()) * partialTick;
         double iz = acc.aureum$getPrevPosZ() + (pz - acc.aureum$getPrevPosZ()) * partialTick;
-        int lit = applyDynamicLight(baseLight, ix, iy, iz);
-        if (lit != baseLight) {
-            cir.setReturnValue(lit);
-        }
+        return applyDynamicLight(baseLight, ix, iy, iz);
     }
 
     @Unique
