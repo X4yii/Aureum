@@ -1,24 +1,18 @@
 package com.aureum.engine.pipeline;
 
+import com.aureum.AureumMod;
 import net.minecraft.client.renderer.entity.RenderManager;
 import net.minecraft.entity.Entity;
 
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.Set;
 
 public final class EntityBatchRenderer {
-    private static final AtomicInteger NEXT_CLASS_ID = new AtomicInteger(1);
-    private static final ClassValue<Integer> CLASS_IDS = new ClassValue<>() {
-        @Override
-        protected Integer computeValue(Class<?> type) {
-            return NEXT_CLASS_ID.getAndIncrement();
-        }
-    };
-    private static final Comparator<Entity> BY_CLASS = Comparator.comparingInt(e -> CLASS_IDS.get(e.getClass()));
-
     private final List<Entity> queue = new ArrayList<>(128);
+    private final Set<Class<?>> warnedEntityClasses = Collections.newSetFromMap(new IdentityHashMap<>());
     private int lastRenderedCount = 0;
 
     public void beginPass() {
@@ -29,16 +23,23 @@ public final class EntityBatchRenderer {
         queue.add(entity);
     }
 
-    public void flush(RenderManager renderManager, float partialTicks, boolean sortByType) {
+    public void flush(RenderManager renderManager, float partialTicks) {
         lastRenderedCount = queue.size();
         if (queue.isEmpty()) {
             return;
         }
-        if (sortByType && queue.size() > 4) {
-            queue.sort(BY_CLASS);
-        }
         for (int i = 0, n = queue.size(); i < n; i++) {
-            renderManager.renderEntityStatic(queue.get(i), partialTicks, false);
+            Entity entity = queue.get(i);
+            try {
+                renderManager.renderEntityStatic(entity, partialTicks, false);
+            } catch (Throwable t) {
+                if (t instanceof OutOfMemoryError oom) {
+                    throw oom;
+                }
+                if (warnedEntityClasses.add(entity.getClass())) {
+                    AureumMod.LOGGER.warn("Entity renderer {} threw during pass; isolating entity.", entity.getClass().getName(), t);
+                }
+            }
         }
         queue.clear();
     }

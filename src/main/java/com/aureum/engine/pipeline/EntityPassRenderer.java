@@ -37,8 +37,12 @@ public final class EntityPassRenderer {
     private final Long2IntOpenHashMap damagedStages = new Long2IntOpenHashMap(16);
     private final List<Entity> outlineEntities = new ArrayList<>(32);
     private final List<Entity> multipassEntities = new ArrayList<>(16);
+    private final List<Entity> pass1Entities = new ArrayList<>(16);
+    private final List<TileEntity> pass1TileEntities = new ArrayList<>(16);
     private final it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<Entity> enqueuedEntities = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>(128);
     private final IdentityHashMap<TileEntity, Boolean> globalTesrScratch = new IdentityHashMap<>(32);
+    private final IdentityHashMap<TileEntity, Boolean> trackedGlobalTesrs = new IdentityHashMap<>(32);
+    private final Set<Class<?>> warnedTesrClasses = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     private final List<TileEntity> damagedTesrs = new ArrayList<>(8);
     private boolean renderingEntities = false;
     private boolean entityOutlinesRendered = false;
@@ -57,8 +61,11 @@ public final class EntityPassRenderer {
         damagedStages.clear();
         outlineEntities.clear();
         multipassEntities.clear();
+        pass1Entities.clear();
+        pass1TileEntities.clear();
         enqueuedEntities.clear();
         globalTesrScratch.clear();
+        trackedGlobalTesrs.clear();
         damagedTesrs.clear();
     }
 
@@ -81,11 +88,17 @@ public final class EntityPassRenderer {
         RenderManager renderManager = mc.getRenderManager();
         int pass = MinecraftForgeClient.getRenderPass();
 
+        if (pass == 1 && pass1Entities.isEmpty() && pass1TileEntities.isEmpty() && world.weatherEffects.isEmpty()) {
+            return;
+        }
+
         double camX = viewEntity.lastTickPosX + (viewEntity.posX - viewEntity.lastTickPosX) * partialTicks;
         double camY = viewEntity.lastTickPosY + (viewEntity.posY - viewEntity.lastTickPosY) * partialTicks;
         double camZ = viewEntity.lastTickPosZ + (viewEntity.posZ - viewEntity.lastTickPosZ) * partialTicks;
 
         if (pass == 0) {
+            pass1Entities.clear();
+            pass1TileEntities.clear();
             TileEntityRendererDispatcher.instance.prepare(
                     world, mc.getTextureManager(), mc.fontRenderer,
                     viewEntity, mc.objectMouseOver, partialTicks);
@@ -111,17 +124,23 @@ public final class EntityPassRenderer {
         TileEntityRendererDispatcher.staticPlayerY = camY;
         TileEntityRendererDispatcher.staticPlayerZ = camZ;
         renderManager.setRenderPosition(camX, camY, camZ);
-        mc.entityRenderer.enableLightmap();
 
+        boolean glLightingReady = false;
         this.renderingEntities = true;
         try {
-            boolean batching = AureumMod.getConfig().enableImmediateBatching;
-            RenderHelper.enableStandardItemLighting();
+            boolean batching = AureumMod.getConfig().enableFastTesrBatching;
 
-            for (int i = 0, n = world.weatherEffects.size(); i < n; i++) {
-                Entity weather = world.weatherEffects.get(i);
-                if (weather.shouldRenderInPass(pass) && weather.isInRangeToRender3d(camX, camY, camZ)) {
-                    renderManager.renderEntityStatic(weather, partialTicks, false);
+            if (!world.weatherEffects.isEmpty()) {
+                for (int i = 0, n = world.weatherEffects.size(); i < n; i++) {
+                    Entity weather = world.weatherEffects.get(i);
+                    if (weather.shouldRenderInPass(pass) && weather.isInRangeToRender3d(camX, camY, camZ)) {
+                        if (!glLightingReady) {
+                            mc.entityRenderer.enableLightmap();
+                            RenderHelper.enableStandardItemLighting();
+                            glLightingReady = true;
+                        }
+                        renderManager.renderEntityStatic(weather, partialTicks, false);
+                    }
                 }
             }
 
@@ -136,118 +155,207 @@ public final class EntityPassRenderer {
             enqueuedEntities.clear();
             entityBatchRenderer.beginPass();
 
-            var budgetProvider = com.aureum.api.spi.AureumSpiRegistry.getEntityRenderBudgetProvider();
-            boolean hasBudgetProvider = budgetProvider != com.aureum.api.spi.IEntityRenderBudgetProvider.NO_OP;
             var provider = world.getChunkProvider();
-            var colIt = Long2IntMaps.fastIterator(visibleColumnMasks);
-            while (colIt.hasNext()) {
-                var entry = colIt.next();
-                long colKey = entry.getLongKey();
-                int syMask = entry.getIntValue();
-                int cx = (int) (colKey >> 32);
-                int cz = (int) colKey;
-                Chunk chunk = provider.getLoadedChunk(cx, cz);
-                if (chunk == null || chunk.isEmpty()) {
-                    continue;
-                }
-
-                ClassInheritanceMultiMap<Entity>[] lists = chunk.getEntityLists();
-                int bits = syMask;
-                while (bits != 0) {
-                    int sy = Integer.numberOfTrailingZeros(bits);
-                    bits &= bits - 1;
-                    if (sy >= lists.length || lists[sy].isEmpty()) {
+            if (pass == 0) {
+                var budgetProvider = com.aureum.api.spi.AureumSpiRegistry.getEntityRenderBudgetProvider();
+                boolean hasBudgetProvider = budgetProvider != com.aureum.api.spi.IEntityRenderBudgetProvider.NO_OP;
+                var colIt = Long2IntMaps.fastIterator(visibleColumnMasks);
+                while (colIt.hasNext()) {
+                    var entry = colIt.next();
+                    long colKey = entry.getLongKey();
+                    int syMask = entry.getIntValue();
+                    int cx = (int) (colKey >> 32);
+                    int cz = (int) colKey;
+                    Chunk chunk = provider.getLoadedChunk(cx, cz);
+                    if (chunk == null || chunk.isEmpty()) {
                         continue;
                     }
-                    for (Entity entity : lists[sy]) {
-                        if (hasBudgetProvider && entity != viewEntity && budgetProvider.isEntitySleeping(entity.getEntityId())) {
+
+                    ClassInheritanceMultiMap<Entity>[] lists = chunk.getEntityLists();
+                    int bits = syMask;
+                    while (bits != 0) {
+                        int sy = Integer.numberOfTrailingZeros(bits);
+                        bits &= bits - 1;
+                        if (sy >= lists.length || lists[sy].isEmpty()) {
                             continue;
+                        }
+                        for (Entity entity : lists[sy]) {
+                            if (hasBudgetProvider && entity != viewEntity && budgetProvider.isEntitySleeping(entity.getEntityId())) {
+                                continue;
+                            }
+                            if (entity.shouldRenderInPass(1)) {
+                                pass1Entities.add(entity);
+                            }
+                            tryEnqueueEntity(entity, viewEntity, mc, renderManager, camera, camX, camY, camZ,
+                                    pass, thirdPersonOrSleeping, checkOutlines, spectatorOutlines);
+                        }
+                    }
+                }
+
+                boolean playerRiding = mc.player != null && (mc.player.isRiding() || mc.player.isBeingRidden());
+                List<Entity> loadedEntities = world.loadedEntityList;
+                for (int i = 0, n = loadedEntities.size(); i < n; i++) {
+                    Entity entity = loadedEntities.get(i);
+                    if (entity.ignoreFrustumCheck
+                            || entity.posY >= 256.0
+                            || entity.posY < 0.0
+                            || entity == viewEntity
+                            || (playerRiding && entity.isRidingOrBeingRiddenBy(mc.player))) {
+                        if (entity.shouldRenderInPass(1)) {
+                            pass1Entities.add(entity);
                         }
                         tryEnqueueEntity(entity, viewEntity, mc, renderManager, camera, camX, camY, camZ,
                                 pass, thirdPersonOrSleeping, checkOutlines, spectatorOutlines);
                     }
                 }
-            }
-
-            List<Entity> loadedEntities = world.loadedEntityList;
-            for (int i = 0, n = loadedEntities.size(); i < n; i++) {
-                Entity entity = loadedEntities.get(i);
-                if (entity.ignoreFrustumCheck
-                        || entity.posY >= 256.0
-                        || entity.posY < 0.0
-                        || entity == viewEntity
-                        || entity.isRidingOrBeingRiddenBy(mc.player)) {
-                    tryEnqueueEntity(entity, viewEntity, mc, renderManager, camera, camX, camY, camZ,
-                            pass, thirdPersonOrSleeping, checkOutlines, spectatorOutlines);
+            } else {
+                for (int i = 0, n = pass1Entities.size(); i < n; i++) {
+                    Entity entity = pass1Entities.get(i);
+                    if (entity != null && !entity.isDead) {
+                        tryEnqueueEntity(entity, viewEntity, mc, renderManager, camera, camX, camY, camZ,
+                                pass, thirdPersonOrSleeping, false, false);
+                    }
                 }
             }
 
-            GlStateManager.matrixMode(GL11.GL_MODELVIEW);
-            entityBatchRenderer.flush(renderManager, partialTicks, batching && pass == 0);
-            if (!multipassEntities.isEmpty()) {
-                for (int i = 0, n = multipassEntities.size(); i < n; i++) {
-                    renderManager.renderMultipass(multipassEntities.get(i), partialTicks);
+            if (!enqueuedEntities.isEmpty() || !multipassEntities.isEmpty()) {
+                if (!glLightingReady) {
+                    mc.entityRenderer.enableLightmap();
+                    RenderHelper.enableStandardItemLighting();
+                    glLightingReady = true;
                 }
-                multipassEntities.clear();
+                GlStateManager.matrixMode(GL11.GL_MODELVIEW);
+                entityBatchRenderer.flush(renderManager, partialTicks);
+                if (!multipassEntities.isEmpty()) {
+                    for (int i = 0, n = multipassEntities.size(); i < n; i++) {
+                        Entity mp = multipassEntities.get(i);
+                        try {
+                            renderManager.renderMultipass(mp, partialTicks);
+                        } catch (Throwable t) {
+                            if (t instanceof OutOfMemoryError oom) {
+                                throw oom;
+                            }
+                            if (warnedTesrClasses.add(mp.getClass())) {
+                                AureumMod.LOGGER.warn("Multipass entity {} threw; isolating.", mp.getClass().getName(), t);
+                            }
+                        }
+                    }
+                    multipassEntities.clear();
+                }
             }
 
             if (checkOutlines && (!outlineEntities.isEmpty() || this.entityOutlinesRendered)) {
+                if (!glLightingReady) {
+                    mc.entityRenderer.enableLightmap();
+                    RenderHelper.enableStandardItemLighting();
+                    glLightingReady = true;
+                }
                 renderEntityOutlinesPass(mc, renderManager, partialTicks, entityOutlineFramebuffer, entityOutlineShader);
             }
 
-            RenderHelper.enableStandardItemLighting();
             fastTesrBatcher.beginPass();
             globalTesrScratch.clear();
             damagedTesrs.clear();
 
-            if (globalTileEntities != null) {
-                synchronized (globalTileEntities) {
-                    for (TileEntity te : globalTileEntities) {
-                        if (te != null && !te.isInvalid()) {
+            TileEntityRendererDispatcher teDispatcher = TileEntityRendererDispatcher.instance;
+            if (pass == 0) {
+                if (globalTileEntities != null) {
+                    synchronized (globalTileEntities) {
+                        for (TileEntity te : globalTileEntities) {
+                            if (te != null && !te.isInvalid()) {
+                                globalTesrScratch.put(te, Boolean.TRUE);
+                            }
+                        }
+                    }
+                }
+                if (!trackedGlobalTesrs.isEmpty()) {
+                    var globalIt = trackedGlobalTesrs.keySet().iterator();
+                    while (globalIt.hasNext()) {
+                        TileEntity te = globalIt.next();
+                        if (te == null || te.isInvalid() || te.getWorld() != world || !world.isBlockLoaded(te.getPos(), false)) {
+                            globalIt.remove();
+                        } else {
                             globalTesrScratch.put(te, Boolean.TRUE);
                         }
                     }
                 }
-            }
-            List<TileEntity> loadedTes = world.loadedTileEntityList;
-            for (int i = 0, n = loadedTes.size(); i < n; i++) {
-                TileEntity te = loadedTes.get(i);
-                if (te != null && !te.isInvalid()) {
-                    TileEntitySpecialRenderer<TileEntity> r = TileEntityRendererDispatcher.instance.getRenderer(te);
-                    if (r != null && r.isGlobalRenderer(te)) {
-                        globalTesrScratch.put(te, Boolean.TRUE);
-                    }
-                }
-            }
 
-            colIt = Long2IntMaps.fastIterator(visibleColumnMasks);
-            while (colIt.hasNext()) {
-                var entry = colIt.next();
-                long colKey = entry.getLongKey();
-                int syMask = entry.getIntValue();
-                int cx = (int) (colKey >> 32);
-                int cz = (int) colKey;
-                Chunk chunk = provider.getLoadedChunk(cx, cz);
-                if (chunk == null || chunk.isEmpty() || chunk.getTileEntityMap().isEmpty()) {
-                    continue;
-                }
-                for (TileEntity te : chunk.getTileEntityMap().values()) {
-                    if (globalTesrScratch.containsKey(te)) {
+                var colIt = Long2IntMaps.fastIterator(visibleColumnMasks);
+                while (colIt.hasNext()) {
+                    var entry = colIt.next();
+                    long colKey = entry.getLongKey();
+                    int syMask = entry.getIntValue();
+                    int cx = (int) (colKey >> 32);
+                    int cz = (int) colKey;
+                    Chunk chunk = provider.getLoadedChunk(cx, cz);
+                    if (chunk == null || chunk.isEmpty() || chunk.getTileEntityMap().isEmpty()) {
                         continue;
                     }
-                    int sy = te.getPos().getY() >> 4;
-                    if (sy < 0 || sy >= 16 || (syMask & (1 << sy)) == 0) {
-                        continue;
+                    for (TileEntity te : chunk.getTileEntityMap().values()) {
+                        if (te == null || te.isInvalid()) {
+                            continue;
+                        }
+                        int sy = te.getPos().getY() >> 4;
+                        boolean sectionVisible = sy >= 0 && sy < 16 && (syMask & (1 << sy)) != 0;
+                        if (!sectionVisible && te.getMaxRenderDistanceSquared() <= 4096.0) {
+                            continue;
+                        }
+                        TileEntitySpecialRenderer<TileEntity> renderer = teDispatcher.getRenderer(te);
+                        if (renderer == null) {
+                            continue;
+                        }
+                        if (isGlobalTesr(te, renderer)) {
+                            trackedGlobalTesrs.put(te, Boolean.TRUE);
+                            globalTesrScratch.put(te, Boolean.TRUE);
+                            continue;
+                        }
+                        if (!sectionVisible || globalTesrScratch.containsKey(te)) {
+                            continue;
+                        }
+                        if (te.shouldRenderInPass(1)) {
+                            pass1TileEntities.add(te);
+                        }
+                        if (!glLightingReady) {
+                            mc.entityRenderer.enableLightmap();
+                            RenderHelper.enableStandardItemLighting();
+                            glLightingReady = true;
+                        }
+                        renderOrQueueTesr(te, renderer, camera, pass, partialTicks, batching);
                     }
-                    renderOrQueueTesr(te, camera, pass, partialTicks, batching);
+                }
+
+                for (TileEntity te : globalTesrScratch.keySet()) {
+                    TileEntitySpecialRenderer<TileEntity> renderer = teDispatcher.getRenderer(te);
+                    if (renderer != null) {
+                        if (te.shouldRenderInPass(1)) {
+                            pass1TileEntities.add(te);
+                        }
+                        if (!glLightingReady) {
+                            mc.entityRenderer.enableLightmap();
+                            RenderHelper.enableStandardItemLighting();
+                            glLightingReady = true;
+                        }
+                        renderOrQueueTesr(te, renderer, camera, pass, partialTicks, batching);
+                    }
+                }
+            } else {
+                for (int i = 0, n = pass1TileEntities.size(); i < n; i++) {
+                    TileEntity te = pass1TileEntities.get(i);
+                    if (te != null && !te.isInvalid()) {
+                        TileEntitySpecialRenderer<TileEntity> renderer = teDispatcher.getRenderer(te);
+                        if (renderer != null) {
+                            if (!glLightingReady) {
+                                mc.entityRenderer.enableLightmap();
+                                RenderHelper.enableStandardItemLighting();
+                                glLightingReady = true;
+                            }
+                            renderOrQueueTesr(te, renderer, camera, pass, partialTicks, batching);
+                        }
+                    }
                 }
             }
 
-            for (TileEntity te : globalTesrScratch.keySet()) {
-                renderOrQueueTesr(te, camera, pass, partialTicks, batching);
-            }
-
-            if (batching) {
+            if (batching && glLightingReady) {
                 fastTesrBatcher.flush(world, camX, camY, camZ, partialTicks, pass);
             }
 
@@ -261,10 +369,12 @@ public final class EntityPassRenderer {
             enqueuedEntities.clear();
             globalTesrScratch.clear();
             damagedTesrs.clear();
-            RenderHelper.disableStandardItemLighting();
-            GlStateManager.shadeModel(GL11.GL_FLAT);
-            GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
-            mc.entityRenderer.disableLightmap();
+            if (glLightingReady) {
+                RenderHelper.disableStandardItemLighting();
+                GlStateManager.shadeModel(GL11.GL_FLAT);
+                GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
+                mc.entityRenderer.disableLightmap();
+            }
         }
     }
 
@@ -302,15 +412,36 @@ public final class EntityPassRenderer {
         }
     }
 
-    private void renderOrQueueTesr(TileEntity te, ICamera camera, int pass, float partialTicks, boolean batching) {
+    private static boolean isGlobalTesr(TileEntity te, TileEntitySpecialRenderer<TileEntity> renderer) {
+        return renderer.isGlobalRenderer(te)
+                || te.getRenderBoundingBox() == TileEntity.INFINITE_EXTENT_AABB;
+    }
+
+    private void renderOrQueueTesr(
+            TileEntity te,
+            TileEntitySpecialRenderer<TileEntity> renderer,
+            ICamera camera,
+            int pass,
+            float partialTicks,
+            boolean batching
+    ) {
         if (!te.shouldRenderInPass(pass) || !camera.isBoundingBoxInFrustum(te.getRenderBoundingBox())) {
             return;
         }
         if (pass == 0 && !damagedStages.isEmpty() && te.canRenderBreaking() && damagedStages.get(te.getPos().toLong()) >= 0) {
             damagedTesrs.add(te);
         }
-        if (!batching || !fastTesrBatcher.tryEnqueue(te)) {
-            TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+        if (!batching || !fastTesrBatcher.tryEnqueue(te, renderer)) {
+            try {
+                TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+            } catch (Throwable t) {
+                if (t instanceof OutOfMemoryError oom) {
+                    throw oom;
+                }
+                if (warnedTesrClasses.add(te.getClass())) {
+                    AureumMod.LOGGER.warn("TESR {} threw during pass; isolating tile entity.", te.getClass().getName(), t);
+                }
+            }
         }
     }
 

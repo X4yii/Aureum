@@ -92,7 +92,6 @@ public final class FastCloudRenderer implements IResourceManagerReloadListener {
         double offsetZ = worldZ - Math.floor(worldZ / TILE_WORLD_SIZE) * TILE_WORLD_SIZE;
         float cloudY = mc.world.provider.getCloudHeight() - (float) camY + 0.33f;
 
-        int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
         GlStateManager.disableCull();
         GlStateManager.disableTexture2D();
         GlStateManager.enableBlend();
@@ -131,9 +130,6 @@ public final class FastCloudRenderer implements IResourceManagerReloadListener {
         } finally {
             GL11.glDisableClientState(GL11.GL_VERTEX_ARRAY);
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
-            if (prevVao != 0) {
-                GL30.glBindVertexArray(prevVao);
-            }
             GlStateManager.colorMask(true, true, true, true);
             GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
             GlStateManager.disableBlend();

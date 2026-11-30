@@ -24,7 +24,7 @@ public final class FastWeatherRenderer {
     private static final int MAX_RANGE = 10;
     private static final int MAX_GRID_SIDE = MAX_RANGE * 2 + 1;
     private static final int MAX_COLUMNS = MAX_GRID_SIDE * MAX_GRID_SIDE;
-    private static final int CACHE_REFRESH_TICKS = 4;
+    private static final int CACHE_REFRESH_TICKS = 10;
     private static final int RAIN_LUT_SIDE = 32;
     private static final int RAIN_LUT_SIZE = RAIN_LUT_SIDE * RAIN_LUT_SIDE;
 
@@ -131,7 +131,7 @@ public final class FastWeatherRenderer {
             int playerX = MathHelper.floor(view.posX);
             int playerY = MathHelper.floor(view.posY);
             int playerZ = MathHelper.floor(view.posZ);
-            int range = mc.gameSettings.fancyGraphics ? 10 : 5;
+            int range = mc.gameSettings.fancyGraphics ? 7 : 5;
             long worldTick = world.getTotalWorldTime();
             int animTicks = (int) Math.floorMod(worldTick, 16384L);
 
@@ -191,6 +191,7 @@ public final class FastWeatherRenderer {
                     GlStateManager.SourceFactor.ONE,
                     GlStateManager.DestFactor.ZERO
             );
+            GlStateManager.enableAlpha();
             GlStateManager.alphaFunc(516, 0.1f);
             GlStateManager.depthMask(false);
             buffer.setTranslation(-camX, -camY, -camZ);
@@ -211,6 +212,7 @@ public final class FastWeatherRenderer {
             GlStateManager.depthMask(true);
             GlStateManager.enableCull();
             GlStateManager.disableBlend();
+            GlStateManager.enableAlpha();
             GlStateManager.alphaFunc(516, 0.1f);
             mc.entityRenderer.disableLightmap();
         }
