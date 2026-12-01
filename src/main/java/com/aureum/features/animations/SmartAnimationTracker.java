@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public final class SmartAnimationTracker {
     private static final ConcurrentHashMap<TextureAtlasSprite, Integer> SPRITE_IDS = new ConcurrentHashMap<>(256);
+    private static final ConcurrentHashMap<TextureAtlasSprite, Boolean> ALWAYS_ANIMATED_CACHE = new ConcurrentHashMap<>(256);
     private static final AtomicInteger NEXT_ID = new AtomicInteger(0);
     private static final AtomicInteger GENERATION = new AtomicInteger(0);
     private static final BitSet VISIBLE_THIS_FRAME = new BitSet(256);
@@ -35,7 +36,8 @@ public final class SmartAnimationTracker {
         if (GENERATION.get() != gen) {
             return -1;
         }
-        return SPRITE_IDS.computeIfAbsent(sprite, k -> GENERATION.get() == gen ? NEXT_ID.getAndIncrement() : -1);
+        Integer assigned = SPRITE_IDS.computeIfAbsent(sprite, k -> GENERATION.get() == gen ? NEXT_ID.getAndIncrement() : null);
+        return assigned != null ? assigned : -1;
     }
 
     public static void beginVisibleCollection() {
@@ -83,7 +85,7 @@ public final class SmartAnimationTracker {
             return true;
         }
         Integer id = SPRITE_IDS.get(sprite);
-        if (id == null || VISIBLE_THIS_FRAME.get(id)) {
+        if (id != null && id >= 0 && VISIBLE_THIS_FRAME.get(id)) {
             tickUpdatedCount++;
             return true;
         }
@@ -105,12 +107,22 @@ public final class SmartAnimationTracker {
             return;
         }
         Integer id = SPRITE_IDS.get(sprite);
-        if (id != null) {
+        if (id != null && id >= 0) {
             VISIBLE_THIS_FRAME.set(id);
         }
     }
 
     private static boolean isAlwaysAnimated(TextureAtlasSprite sprite) {
+        Boolean cached = ALWAYS_ANIMATED_CACHE.get(sprite);
+        if (cached != null) {
+            return cached;
+        }
+        boolean result = computeAlwaysAnimated(sprite);
+        ALWAYS_ANIMATED_CACHE.put(sprite, result);
+        return result;
+    }
+
+    private static boolean computeAlwaysAnimated(TextureAtlasSprite sprite) {
         String name = sprite.getIconName();
         if (name == null) {
             return true;
@@ -127,6 +139,7 @@ public final class SmartAnimationTracker {
     public static void reset() {
         GENERATION.incrementAndGet();
         SPRITE_IDS.clear();
+        ALWAYS_ANIMATED_CACHE.clear();
         NEXT_ID.set(0);
         VISIBLE_THIS_FRAME.clear();
         lastUpdatedCount = 0;

@@ -49,6 +49,10 @@ public final class CemRegistry implements IResourceManagerReloadListener {
         return INSTANCE;
     }
 
+    public boolean hasActiveDefinitions() {
+        return !definitions.isEmpty() || !appliedEntries.isEmpty() || pendingApply;
+    }
+
     public void shutdown() {
         restoreAllApplied();
         customTexturesByEntity.clear();

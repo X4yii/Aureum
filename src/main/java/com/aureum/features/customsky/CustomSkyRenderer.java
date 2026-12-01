@@ -138,7 +138,7 @@ public final class CustomSkyRenderer implements IResourceManagerReloadListener {
                     continue;
                 }
                 mc.getTextureManager().bindTexture(layer.source);
-                org.lwjgl.opengl.GL14.glBlendEquation(org.lwjgl.opengl.GL14.GL_FUNC_ADD);
+                GlStateManager.glBlendEquation(org.lwjgl.opengl.GL14.GL_FUNC_ADD);
                 layer.blend.applyGlBlend(alpha);
 
                 GlStateManager.pushMatrix();
@@ -153,18 +153,17 @@ public final class CustomSkyRenderer implements IResourceManagerReloadListener {
             GL11.glDisableClientState(GL11.GL_VERTEX_ARRAY);
             GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0);
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
-            org.lwjgl.opengl.GL14.glBlendEquation(org.lwjgl.opengl.GL14.GL_FUNC_ADD);
+            GlStateManager.glBlendEquation(org.lwjgl.opengl.GL14.GL_FUNC_ADD);
             GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
+            GlStateManager.enableBlend();
             GlStateManager.tryBlendFuncSeparate(
                     GlStateManager.SourceFactor.SRC_ALPHA,
-                    GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA,
+                    GlStateManager.DestFactor.ONE,
                     GlStateManager.SourceFactor.ONE,
                     GlStateManager.DestFactor.ZERO
             );
-            GlStateManager.disableBlend();
             GlStateManager.enableAlpha();
-            GlStateManager.enableFog();
-            GlStateManager.depthMask(true);
+            GlStateManager.depthMask(false);
         }
     }
 

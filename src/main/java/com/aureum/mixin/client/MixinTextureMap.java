@@ -12,9 +12,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(TextureMap.class)
 public abstract class MixinTextureMap {
+    @org.spongepowered.asm.mixin.Unique
+    private boolean blockAtlasTick = false;
+
     @Inject(method = "updateAnimations", at = @At("HEAD"), require = 0)
     private void aureum$beforeUpdateAnimations(CallbackInfo ci) {
-        if ("textures".equals(((TextureMap) (Object) this).getBasePath())) {
+        blockAtlasTick = "textures".equals(((TextureMap) (Object) this).getBasePath());
+        if (blockAtlasTick) {
             SmartAnimationTracker.beginTextureTick();
         }
     }
@@ -28,7 +32,7 @@ public abstract class MixinTextureMap {
             )
     )
     private void aureum$updateVisibleSpriteOnly(TextureAtlasSprite sprite, Operation<Void> original) {
-        if (!"textures".equals(((TextureMap) (Object) this).getBasePath()) || SmartAnimationTracker.shouldUpdateSprite(sprite)) {
+        if (!blockAtlasTick || SmartAnimationTracker.shouldUpdateSprite(sprite)) {
             original.call(sprite);
         }
     }

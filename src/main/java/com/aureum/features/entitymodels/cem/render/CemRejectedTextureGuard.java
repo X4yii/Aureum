@@ -46,7 +46,7 @@ public final class CemRejectedTextureGuard {
     }
 
     public ResourceLocation resolveSafeTexture(Entity entity, ResourceLocation baseTexture) {
-        if (entity == null || baseTexture == null) {
+        if (entity == null || baseTexture == null || (rejectedClasses.isEmpty() && rejectedWoolClasses.isEmpty())) {
             return baseTexture;
         }
         boolean isWoolTexture = baseTexture.getPath().contains("sheep_fur");

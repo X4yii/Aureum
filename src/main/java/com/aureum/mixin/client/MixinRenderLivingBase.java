@@ -1,5 +1,6 @@
 package com.aureum.mixin.client;
 
+import com.aureum.AureumMod;
 import com.aureum.features.entitymodels.cem.CemRegistry;
 import com.aureum.features.entitymodels.cem.render.CemRenderContext;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
@@ -7,10 +8,6 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import net.minecraft.client.renderer.entity.RenderLivingBase;
 import net.minecraft.entity.EntityLivingBase;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(RenderLivingBase.class)
 public abstract class MixinRenderLivingBase<T extends EntityLivingBase> {
@@ -18,6 +15,10 @@ public abstract class MixinRenderLivingBase<T extends EntityLivingBase> {
     private void aureum$wrapDoRender(
             T entity, double x, double y, double z, float entityYaw, float partialTicks, Operation<Void> original
     ) {
+        if (!AureumMod.getConfig().enableCem || !CemRegistry.getInstance().hasActiveDefinitions()) {
+            original.call(entity, x, y, z, entityYaw, partialTicks);
+            return;
+        }
         CemRegistry.getInstance().ensureApplied();
         CemRenderContext.pushRender(entity, partialTicks);
         try {
@@ -38,6 +39,10 @@ public abstract class MixinRenderLivingBase<T extends EntityLivingBase> {
             float scaleFactor,
             Operation<Void> original
     ) {
+        if (!AureumMod.getConfig().enableCem || !CemRegistry.getInstance().hasActiveDefinitions()) {
+            original.call(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch, scaleFactor);
+            return;
+        }
         CemRenderContext.updateRenderParams(
                 entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch, scaleFactor, -1.0f
         );
@@ -60,6 +65,10 @@ public abstract class MixinRenderLivingBase<T extends EntityLivingBase> {
             float scaleIn,
             Operation<Void> original
     ) {
+        if (!AureumMod.getConfig().enableCem || !CemRegistry.getInstance().hasActiveDefinitions()) {
+            original.call(entity, limbSwing, limbSwingAmount, partialTicks, ageInTicks, netHeadYaw, headPitch, scaleIn);
+            return;
+        }
         CemRenderContext.updateRenderParams(
                 entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch, scaleIn, partialTicks
         );

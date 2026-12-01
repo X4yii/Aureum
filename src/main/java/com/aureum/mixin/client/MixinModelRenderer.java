@@ -40,9 +40,10 @@ public abstract class MixinModelRenderer implements CemModelRendererHook {
 
     @Inject(method = "render", at = @At("HEAD"), cancellable = true, require = 0)
     private void aureum$guardRender(float scale, CallbackInfo ci) {
-        if (aureum$modelUpdater != null) {
-            aureum$modelUpdater.update();
+        if (aureum$modelUpdater == null) {
+            return;
         }
+        aureum$modelUpdater.update();
         if (aureum$hasNonFiniteTransform()) {
             ci.cancel();
         }
@@ -50,21 +51,19 @@ public abstract class MixinModelRenderer implements CemModelRendererHook {
 
     @Inject(method = "renderWithRotation", at = @At("HEAD"), cancellable = true, require = 0)
     private void aureum$guardRenderWithRotation(float scale, CallbackInfo ci) {
-        if (aureum$modelUpdater != null) {
-            aureum$modelUpdater.update();
+        if (aureum$modelUpdater == null) {
+            return;
         }
+        aureum$modelUpdater.update();
         if (aureum$hasNonFiniteTransform()) {
             ci.cancel();
         }
     }
 
-    @Inject(method = "postRender", at = @At("HEAD"), cancellable = true, require = 0)
+    @Inject(method = "postRender", at = @At("HEAD"), require = 0)
     private void aureum$guardPostRender(float scale, CallbackInfo ci) {
         if (aureum$modelUpdater != null) {
             aureum$modelUpdater.update();
-        }
-        if (aureum$hasNonFiniteTransform()) {
-            ci.cancel();
         }
     }
 }

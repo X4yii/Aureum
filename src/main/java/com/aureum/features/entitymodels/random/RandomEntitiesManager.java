@@ -83,6 +83,10 @@ public final class RandomEntitiesManager implements IResourceManagerReloadListen
         return INSTANCE;
     }
 
+    public boolean hasActiveVariants() {
+        return !variantsByBase.isEmpty();
+    }
+
     public void clearWorldCache() {
         spawnInfoCache.clear();
         for (TextureVariantSet set : variantsByBase.values()) {
