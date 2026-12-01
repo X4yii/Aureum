@@ -118,14 +118,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
 
         GuiPanel footer = GuiPanel.row(6);
         GuiButton resetBtn = new GuiButton(0, 0, 62, 18, net.minecraft.client.resources.I18n.format("aureum.gui.reset"), this::resetAureumDefaults);
-        GuiButton reloadBtn = new GuiButton(0, 0, 62, 18, net.minecraft.client.resources.I18n.format("aureum.gui.reload"), () -> {
-            AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
-            if (renderer.isActive() || renderer.isCircuitBreakerTripped()) {
-                renderer.resetCircuitBreakerAndReload();
-            } else if (this.mc != null && this.mc.renderGlobal != null) {
-                this.mc.renderGlobal.loadRenderers();
-            }
-        });
+        GuiButton reloadBtn = new GuiButton(0, 0, 62, 18, net.minecraft.client.resources.I18n.format("aureum.gui.reload"), this::recalculateHardwareDefaults);
         footer.addChild(resetBtn);
         footer.addChild(reloadBtn);
         footer.addChild(GuiPanel.spacer());
@@ -383,12 +376,12 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
                     VideoHotReloadCoordinator.applyInstant("Atmospheric Fog", null);
                 });
 
-        addCycle(Category.ENGINE, "Core Engine", "Profile", "Auto-tunes worker threads, VRAM budget, and dynamic lights.",
-                () -> cfg.profile.name(),
+        addCycle(Category.ENGINE, "Core Engine", "VRAM Budget", "High-level VRAM budget preset (AUTO adapts to detected hardware).",
+                () -> cfg.vramPreset.name(),
                 () -> {
-                    AureumConfig.ProfileMode[] vals = AureumConfig.ProfileMode.values();
-                    cfg.profile = vals[(cfg.profile.ordinal() + 1) % vals.length];
-                    VideoHotReloadCoordinator.applyEngineRestart("Profile");
+                    AureumConfig.VramPreset[] vals = AureumConfig.VramPreset.values();
+                    cfg.vramPreset = vals[(cfg.vramPreset.ordinal() + 1) % vals.length];
+                    VideoHotReloadCoordinator.applyEngineRestart("VRAM Budget");
                 });
 
         addToggle(Category.ENGINE, "Core Engine", "MDI Chunk Renderer", "OpenGL 4.3+ Multi-Draw Indirect chunk rendering pipeline.",
@@ -400,18 +393,42 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
 
         int maxCores = Math.min(AureumConfig.MAX_MESHING_THREADS, Math.max(2, Runtime.getRuntime().availableProcessors()));
         addIntSlider(Category.ENGINE, "Core Engine", "Meshing Threads", "Async chunk meshing worker count (0 = Auto).",
-                0, maxCores, 1, () -> Math.min(maxCores, cfg.meshingThreadsOverride),
+                0, maxCores, 1, () -> Math.min(maxCores, cfg.meshingThreads),
                 v -> v == 0 ? "Auto" : v + "t",
                 v -> {
-                    cfg.meshingThreadsOverride = v;
+                    cfg.meshingThreads = v;
                     VideoHotReloadCoordinator.applyEngineRestart("Threads");
                 });
 
-        addToggle(Category.ENGINE, "Optimizations", "Immediate Batching", "Batches FontRenderer/HUD text, FastTESRs, and sorts entities by type.",
-                () -> cfg.enableImmediateBatching,
+        addToggle(Category.ENGINE, "Optimizations", "Cave Culling", "Directional occlusion graph culling for hidden caves and terrain.",
+                () -> cfg.enableCaveCulling,
                 () -> {
-                    cfg.enableImmediateBatching = !cfg.enableImmediateBatching;
-                    VideoHotReloadCoordinator.applyInstant("Immediate Batching", null);
+                    cfg.enableCaveCulling = !cfg.enableCaveCulling;
+                    AureumWorldRenderer.getInstance().invalidateCulling();
+                    VideoHotReloadCoordinator.applyInstant("Cave Culling", null);
+                });
+
+        addToggle(Category.ENGINE, "Optimizations", "Circular Distance", "Renders chunks in a circular radius instead of a square.",
+                () -> cfg.enableCircularRenderDistance,
+                () -> {
+                    cfg.enableCircularRenderDistance = !cfg.enableCircularRenderDistance;
+                    AureumWorldRenderer.getInstance().invalidateCulling();
+                    VideoHotReloadCoordinator.applyInstant("Circular Distance", null);
+                });
+
+        addToggle(Category.ENGINE, "Optimizations", "Fog Culling", "Skips sections beyond active linear fog end distance.",
+                () -> cfg.enableFogCulling,
+                () -> {
+                    cfg.enableFogCulling = !cfg.enableFogCulling;
+                    AureumWorldRenderer.getInstance().invalidateCulling();
+                    VideoHotReloadCoordinator.applyInstant("Fog Culling", null);
+                });
+
+        addToggle(Category.ENGINE, "Optimizations", "FastTESR Batching", "Batches compatible FastTESR tile entities into a single draw pass.",
+                () -> cfg.enableFastTesrBatching,
+                () -> {
+                    cfg.enableFastTesrBatching = !cfg.enableFastTesrBatching;
+                    VideoHotReloadCoordinator.applyInstant("FastTESR Batching", null);
                 });
 
         addToggle(Category.ENGINE, "Optimizations", "Smart Animations", "Only ticks animated block textures visible inside the frustum.",
@@ -730,6 +747,20 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
         Category[] cats = Category.values();
         for (int i = 0; i < tabButtons.size() && i < cats.length; i++) {
             tabButtons.get(i).setSelected(cats[i] == activeCategory);
+        }
+    }
+
+    private void recalculateHardwareDefaults() {
+        activeCommitters.clear();
+        AureumMod.recalculateHardwareConfig();
+        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        if (renderer.isActive() || renderer.isCircuitBreakerTripped()) {
+            renderer.resetCircuitBreakerAndReload();
+        } else if (this.mc != null && this.mc.renderGlobal != null) {
+            this.mc.renderGlobal.loadRenderers();
+        }
+        if (this.mc != null) {
+            this.mc.displayGuiScreen(new AureumVideoSettingsScreen(this.parentScreen));
         }
     }
 

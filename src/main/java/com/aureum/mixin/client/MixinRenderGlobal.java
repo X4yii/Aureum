@@ -7,70 +7,38 @@ import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.client.multiplayer.WorldClient;
-import net.minecraft.client.renderer.DestroyBlockProgress;
 import net.minecraft.client.renderer.RenderGlobal;
 import net.minecraft.client.renderer.ViewFrustum;
 import net.minecraft.client.renderer.chunk.ChunkRenderDispatcher;
 import net.minecraft.client.renderer.culling.ICamera;
-import net.minecraft.client.shader.Framebuffer;
-import net.minecraft.client.shader.ShaderGroup;
 import net.minecraft.entity.Entity;
-import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.BlockRenderLayer;
 import net.minecraft.util.math.BlockPos;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-import java.util.Map;
 import java.util.Set;
 
 @Mixin(RenderGlobal.class)
 public abstract class MixinRenderGlobal {
-    @Shadow(remap = false, aliases = {"field_181024_n"})
-    private Set<TileEntity> setTileEntities;
-
-    @Shadow(remap = false, aliases = {"field_184387_ae"})
-    private Set<BlockPos> setLightUpdates;
-
-    @Shadow(remap = false, aliases = {"field_72738_E"})
-    private Map<Integer, DestroyBlockProgress> damagedBlocks;
-
-    @Shadow(remap = false, aliases = {"field_175015_z"})
-    private Framebuffer entityOutlineFramebuffer;
-
-    @Shadow(remap = false, aliases = {"field_174991_A"})
-    private ShaderGroup entityOutlineShader;
-
-    @Shadow(remap = false, aliases = {"func_174985_d"})
-    protected abstract boolean isRenderEntityOutlines();
-
-    @Shadow(remap = false, aliases = {"field_175008_n"})
-    private ViewFrustum viewFrustum;
-
-    @Shadow(remap = false, aliases = {"field_174995_M"})
-    private ChunkRenderDispatcher renderDispatcher;
-
-    @Shadow(remap = false, aliases = {"field_72739_F"})
-    private int renderDistanceChunks;
-
     @Unique
     private boolean aureum$inSetWorld = false;
 
     @Unique
     private void aureum$releaseVanillaRenderResources() {
         if (AureumWorldRenderer.getInstance().isActive()) {
-            if (viewFrustum != null) {
-                viewFrustum.deleteGlResources();
-                viewFrustum = null;
+            RenderGlobalAccessor acc = (RenderGlobalAccessor) this;
+            ViewFrustum frustum = acc.getViewFrustum();
+            if (frustum != null) {
+                frustum.deleteGlResources();
             }
-            if (renderDispatcher != null) {
-                renderDispatcher.stopWorkerThreads();
-                renderDispatcher = null;
+            ChunkRenderDispatcher dispatcher = acc.getRenderDispatcher();
+            if (dispatcher != null) {
+                dispatcher.stopWorkerThreads();
             }
         }
     }
@@ -96,8 +64,14 @@ public abstract class MixinRenderGlobal {
         }
         if (aureum$inSetWorld) {
             if (com.aureum.AureumMod.getConfig().enableChunkRenderer
-                    && com.aureum.AureumMod.getResolvedProfile() != null
-                    && com.aureum.AureumMod.getResolvedProfile().modernBackendActive()) {
+                    && com.aureum.AureumMod.getRuntimeSettings() != null
+                    && com.aureum.AureumMod.getRuntimeSettings().modernBackendActive()) {
+                RenderGlobalAccessor acc = (RenderGlobalAccessor) this;
+                if (acc.getRenderDispatcher() == null) {
+                    ChunkRenderDispatcher dummy = new ChunkRenderDispatcher();
+                    dummy.stopWorkerThreads();
+                    acc.setRenderDispatcher(dummy);
+                }
                 ci.cancel();
             }
             return;
@@ -105,7 +79,7 @@ public abstract class MixinRenderGlobal {
         if (renderer.isActive()) {
             net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
             if (mc != null && mc.gameSettings != null) {
-                this.renderDistanceChunks = mc.gameSettings.renderDistanceChunks;
+                ((RenderGlobalAccessor) this).setRenderDistanceChunks(mc.gameSettings.renderDistanceChunks);
                 net.minecraft.init.Blocks.LEAVES.setGraphicsLevel(mc.gameSettings.fancyGraphics);
                 net.minecraft.init.Blocks.LEAVES2.setGraphicsLevel(mc.gameSettings.fancyGraphics);
             }
@@ -141,11 +115,12 @@ public abstract class MixinRenderGlobal {
         }
         if (renderer.isActive()) {
             try {
-                if (setLightUpdates != null && !setLightUpdates.isEmpty()) {
-                    for (BlockPos pos : setLightUpdates) {
+                Set<BlockPos> lightUpdates = ((RenderGlobalAccessor) this).getSetLightUpdates();
+                if (lightUpdates != null && !lightUpdates.isEmpty()) {
+                    for (BlockPos pos : lightUpdates) {
                         renderer.markLightUpdate(pos.getX(), pos.getY(), pos.getZ());
                     }
-                    setLightUpdates.clear();
+                    lightUpdates.clear();
                 }
                 renderer.setupTerrain(viewEntity, partialTicks);
                 ci.cancel();
@@ -177,11 +152,14 @@ public abstract class MixinRenderGlobal {
             return;
         }
         if (renderer.isActive()) {
+            net.minecraftforge.client.ForgeHooksClient.setRenderLayer(blockLayerIn);
             try {
                 renderer.renderBlockLayer(blockLayerIn);
                 cir.setReturnValue(renderer.getVisibleSectionCount());
             } catch (Throwable t) {
                 renderer.handleRenderFailure("renderBlockLayer", t);
+            } finally {
+                net.minecraftforge.client.ForgeHooksClient.setRenderLayer(null);
             }
         }
     }
@@ -200,10 +178,11 @@ public abstract class MixinRenderGlobal {
         }
         if (renderer.isActive()) {
             try {
+                RenderGlobalAccessor acc = (RenderGlobalAccessor) this;
                 renderer.renderEntitiesAndTileEntities(
                         renderViewEntity, camera, partialTicks,
-                        setTileEntities, damagedBlocks, isRenderEntityOutlines(),
-                        entityOutlineFramebuffer, entityOutlineShader
+                        acc.getSetTileEntities(), acc.getDamagedBlocks(), acc.invokeIsRenderEntityOutlines(),
+                        acc.getEntityOutlineFramebuffer(), acc.getEntityOutlineShader()
                 );
                 ci.cancel();
             } catch (Throwable t) {
@@ -256,8 +235,9 @@ public abstract class MixinRenderGlobal {
         AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
         if (renderer.isActive() && pos != null) {
             renderer.markLightUpdate(pos.getX(), pos.getY(), pos.getZ());
-            if (setLightUpdates != null) {
-                setLightUpdates.remove(pos);
+            Set<BlockPos> lightUpdates = ((RenderGlobalAccessor) this).getSetLightUpdates();
+            if (lightUpdates != null) {
+                lightUpdates.remove(pos);
             }
         }
     }

@@ -16,6 +16,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class MixinWorld {
     @Inject(method = "getCombinedLight", at = @At("RETURN"), cancellable = true, require = 0)
     private void aureum$applyDynamicLightToEntities(BlockPos pos, int lightValue, CallbackInfoReturnable<Integer> cir) {
+        if (!AureumWorldRenderer.hasActiveEntityDynamicLights()) {
+            return;
+        }
         World self = (World) (Object) this;
         if (!self.isRemote) {
             return;

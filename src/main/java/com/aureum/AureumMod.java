@@ -3,8 +3,8 @@ package com.aureum;
 import com.aureum.compat.IncompatibleModRegistry;
 import com.aureum.gui.AureumGuiOpener;
 import com.aureum.config.AureumConfig;
+import com.aureum.config.HardwareAutoConfigurator;
 import com.aureum.config.HardwareDetector;
-import com.aureum.config.ProfileManager;
 import com.aureum.core.memory.OffHeapArenaManager;
 import com.aureum.debug.AureumF3Overlay;
 import com.aureum.features.colormaps.CustomColormapManager;
@@ -43,7 +43,7 @@ public final class AureumMod {
     private static AureumConfig config;
     private static Path configPath;
     private static HardwareDetector.HardwareReport hardwareReport;
-    private static ProfileManager.ResolvedProfile resolvedProfile;
+    private static HardwareAutoConfigurator.RuntimeSettings runtimeSettings;
     private static OffHeapArenaManager offHeapArenaManager;
     private static volatile boolean compatibilityBlocked = false;
 
@@ -149,23 +149,45 @@ public final class AureumMod {
             config = AureumConfig.defaults();
         }
         hardwareReport = HardwareDetector.detect();
-        resolvedProfile = ProfileManager.resolve(config, hardwareReport);
-        LOGGER.info("Hardware detected: {} | GL {}.{} | MDI={} | Storage={} | DrawParams={} | Profile={}",
+        if (!config.hardwareInitialized) {
+            HardwareAutoConfigurator.applyRecommended(config, hardwareReport);
+            if (configPath != null) {
+                config.save(configPath);
+            }
+        }
+        runtimeSettings = HardwareAutoConfigurator.resolveRuntime(config, hardwareReport);
+        LOGGER.info("Hardware detected: {} | GL {}.{} | RAM={}MB | VRAM={}MB | Cores={} | Workers={} | VRAMBudget={}MB | DynLights={}",
                 hardwareReport.gpuRenderer(),
                 hardwareReport.glMajor(),
                 hardwareReport.glMinor(),
-                hardwareReport.supportsMultiDrawIndirect(),
-                hardwareReport.supportsBufferStorage(),
-                hardwareReport.supportsShaderDrawParameters(),
-                resolvedProfile.profile());
-        if (!resolvedProfile.modernBackendActive()) {
-            LOGGER.warn("Aureum GL 4.5 MDI disabled (GL {}.{}, MDI={}, Storage={}, DrawParams={}); using vanilla renderer.",
+                hardwareReport.systemRamMb(),
+                hardwareReport.detectedVramMb(),
+                hardwareReport.logicalCores(),
+                runtimeSettings.meshingThreads(),
+                runtimeSettings.vramBudgetMb(),
+                config.dynamicLightMode);
+        if (!runtimeSettings.modernBackendActive()) {
+            LOGGER.warn("GL 4.3+ MDI disabled (GL {}.{}, MDI={}, Storage={}, DrawParams={}); using vanilla renderer.",
                     hardwareReport.glMajor(),
                     hardwareReport.glMinor(),
                     hardwareReport.supportsMultiDrawIndirect(),
                     hardwareReport.supportsBufferStorage(),
                     hardwareReport.supportsShaderDrawParameters());
         }
+    }
+
+    public static void recalculateHardwareConfig() {
+        if (config == null) {
+            config = AureumConfig.defaults();
+        }
+        if (hardwareReport == null) {
+            hardwareReport = HardwareDetector.detect();
+        }
+        HardwareAutoConfigurator.applyRecommended(config, hardwareReport);
+        if (configPath != null) {
+            config.save(configPath);
+        }
+        runtimeSettings = HardwareAutoConfigurator.resolveRuntime(config, hardwareReport);
     }
 
     public static void saveConfigAndRefreshProfile() {
@@ -175,7 +197,7 @@ public final class AureumMod {
                 config.save(configPath);
             }
             if (hardwareReport != null) {
-                resolvedProfile = ProfileManager.resolve(config, hardwareReport);
+                runtimeSettings = HardwareAutoConfigurator.resolveRuntime(config, hardwareReport);
             }
         }
     }
@@ -191,8 +213,8 @@ public final class AureumMod {
         return hardwareReport;
     }
 
-    public static ProfileManager.ResolvedProfile getResolvedProfile() {
-        return resolvedProfile;
+    public static HardwareAutoConfigurator.RuntimeSettings getRuntimeSettings() {
+        return runtimeSettings;
     }
 
     public static OffHeapArenaManager getOffHeapArenaManager() {

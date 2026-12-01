@@ -45,6 +45,11 @@ public abstract class MixinMinecraft {
         com.aureum.core.FrameTimeTracker.getInstance().recordFrame();
     }
 
+    @Inject(method = "updateDisplay", at = @At("HEAD"), require = 0)
+    private void aureum$finishFrameBeforeSwap(CallbackInfo ci) {
+        com.aureum.engine.AureumWorldRenderer.getInstance().endFrame();
+    }
+
     @WrapMethod(method = "refreshResources", require = 0)
     private void aureum$wrapRefreshResources(Operation<Void> original) {
         com.aureum.engine.AureumWorldRenderer.getInstance().pauseMeshingForResourceReload();

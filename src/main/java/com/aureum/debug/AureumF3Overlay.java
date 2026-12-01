@@ -2,8 +2,8 @@ package com.aureum.debug;
 
 import com.aureum.AureumMod;
 import com.aureum.compat.AlfheimCompat;
+import com.aureum.config.HardwareAutoConfigurator;
 import com.aureum.config.HardwareDetector;
-import com.aureum.config.ProfileManager;
 import com.aureum.core.FrameTimeTracker;
 import com.aureum.core.memory.OffHeapArenaManager;
 import com.aureum.core.particle.ParticleCullingManager;
@@ -25,12 +25,12 @@ public final class AureumF3Overlay {
         }
 
         HardwareDetector.HardwareReport hw = AureumMod.getHardwareReport();
-        ProfileManager.ResolvedProfile profile = AureumMod.getResolvedProfile();
+        HardwareAutoConfigurator.RuntimeSettings runtime = AureumMod.getRuntimeSettings();
         OffHeapArenaManager arena = AureumMod.getOffHeapArenaManager();
 
         event.getRight().add("");
         event.getRight().add("[Aureum] v" + AureumMod.VERSION);
-        if (hw != null && profile != null) {
+        if (hw != null && runtime != null) {
             String backend;
             if (renderer.isActive()) {
                 backend = renderer.getBackendName() + " (Active)";
@@ -38,17 +38,17 @@ public final class AureumF3Overlay {
                 backend = "Vanilla Fallback (Circuit Breaker)";
             } else if (!AureumMod.getConfig().enableChunkRenderer) {
                 backend = "Vanilla (MDI Disabled)";
-            } else if (profile.modernBackendActive()) {
+            } else if (runtime.modernBackendActive()) {
                 backend = "Modern MDI (Idle)";
             } else {
                 backend = "Vanilla Fallback (Unsupported GPU)";
             }
-            event.getRight().add("Backend: " + backend + " | Profile: " + profile.profile());
+            event.getRight().add("Backend: " + backend + " | VRAM Preset: " + AureumMod.getConfig().vramPreset);
             event.getRight().add(String.format("GPU: %s (GL %d.%d)", hw.gpuRenderer(), hw.glMajor(), hw.glMinor()));
             event.getRight().add(String.format("Caps: MDI=%s Storage=%s DrawParams=%s",
                     hw.supportsMultiDrawIndirect(), hw.supportsBufferStorage(), hw.supportsShaderDrawParameters()));
             event.getRight().add(String.format("Workers: %d | VRAM Budget: %d MB | Light: %s",
-                    profile.meshingThreads(), profile.vramBudgetMb(),
+                    runtime.meshingThreads(), runtime.vramBudgetMb(),
                     AlfheimCompat.isAlfheimPresent() ? "Alfheim" : "Vanilla"));
         } else {
             event.getRight().add("HardwareDetector: awaiting render thread");

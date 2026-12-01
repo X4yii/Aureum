@@ -2,7 +2,7 @@ package com.aureum.api;
 
 import com.aureum.AureumMod;
 import com.aureum.config.AureumConfig;
-import com.aureum.config.ProfileManager;
+import com.aureum.config.HardwareAutoConfigurator;
 import com.aureum.engine.AureumWorldRenderer;
 import com.aureum.engine.backend.ChunkRenderBackend;
 
@@ -32,6 +32,24 @@ public final class AureumTelemetryApi {
         );
     }
 
+    public record SetupTerrainProfile(
+            long prepareFrameNs,
+            long dynLightsNs,
+            long alfheimFlushNs,
+            long drainDirtyNs,
+            long uploadNs,
+            long visibilityCullNs,
+            long discoverRadialNs,
+            int dirtyQueueSize,
+            int neighborDirtyQueueSize,
+            int pendingMeshTasks,
+            int completedMeshQueueSize
+    ) {
+        public static final SetupTerrainProfile EMPTY = new SetupTerrainProfile(
+                0L, 0L, 0L, 0L, 0L, 0L, 0L, 0, 0, 0, 0
+        );
+    }
+
     private static volatile TelemetrySnapshot latestPublished = TelemetrySnapshot.INACTIVE;
 
     private AureumTelemetryApi() {
@@ -57,17 +75,37 @@ public final class AureumTelemetryApi {
         return captureLive();
     }
 
+    public static SetupTerrainProfile captureSetupProfile() {
+        AureumWorldRenderer r = AureumWorldRenderer.getInstance();
+        if (!r.isActive()) {
+            return SetupTerrainProfile.EMPTY;
+        }
+        return new SetupTerrainProfile(
+                r.getLastSetupPrepareFrameNs(),
+                r.getLastSetupDynLightsNs(),
+                r.getLastSetupAlfheimFlushNs(),
+                r.getLastSetupDrainDirtyNs(),
+                r.getLastSetupUploadNs(),
+                r.getLastSetupVisibilityCullNs(),
+                r.getLastSetupDiscoverRadialNs(),
+                r.getDirtyQueueSize(),
+                r.getNeighborDirtyQueueSize(),
+                r.getPendingMeshTaskCount(),
+                r.getCompletedMeshQueueSize()
+        );
+    }
+
     private static TelemetrySnapshot captureLive() {
         AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
         boolean active = renderer.isActive();
         ChunkRenderBackend.BackendStats stats = renderer.getBackendStats();
-        ProfileManager.ResolvedProfile resolved = AureumMod.getResolvedProfile();
+        HardwareAutoConfigurator.RuntimeSettings resolved = AureumMod.getRuntimeSettings();
         AureumConfig cfg = AureumMod.getConfig();
 
         return new TelemetrySnapshot(
                 active,
                 active ? renderer.getBackendName() : "Fallback",
-                resolved != null ? resolved.profile().name() : "UNKNOWN",
+                cfg != null && cfg.vramPreset != null ? cfg.vramPreset.name() : "AUTO",
                 resolved != null ? resolved.meshingThreads() : 0,
                 resolved != null ? resolved.vramBudgetMb() : 0,
                 stats.usedVramBytes(),

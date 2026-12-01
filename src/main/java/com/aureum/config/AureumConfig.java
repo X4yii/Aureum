@@ -34,17 +34,6 @@ public final class AureumConfig {
         ADVANCED
     }
 
-    public enum ProfileMode {
-        AUTO,
-        ULTRA_LITE,
-        BALANCED,
-        HIGH_THROUGHPUT
-    }
-
-    public ProfileMode profile = ProfileMode.AUTO;
-    public boolean enableImmediateBatching = true;
-    public int meshingThreadsOverride = 0;
-
     public enum VramPreset {
         AUTO,
         CONSERVATIVE,
