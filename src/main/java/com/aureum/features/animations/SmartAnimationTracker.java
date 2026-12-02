@@ -2,7 +2,7 @@ package com.aureum.features.animations;
 
 import com.aureum.AureumMod;
 import com.aureum.core.DynamicFpsController;
-import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.engine.WorldRenderer;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 
 import java.util.BitSet;
@@ -76,7 +76,7 @@ public final class SmartAnimationTracker {
         if (DynamicFpsController.shouldPauseAnimations()) {
             return false;
         }
-        if (!AureumMod.getConfig().enableSmartAnimations || !AureumWorldRenderer.getInstance().isActive()) {
+        if (!AureumMod.getConfig().enableSmartAnimations || !WorldRenderer.getInstance().isActive()) {
             tickUpdatedCount++;
             return true;
         }

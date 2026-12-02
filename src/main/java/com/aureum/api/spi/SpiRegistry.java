@@ -1,19 +1,19 @@
 package com.aureum.api.spi;
 
-import com.aureum.api.AureumExperimentalApi;
+import com.aureum.api.ExperimentalApi;
 import com.aureum.api.IRenderExtension;
 
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-@AureumExperimentalApi
-public final class AureumSpiRegistry {
+@ExperimentalApi
+public final class SpiRegistry {
     private static volatile IOcclusionHintProvider occlusionHintProvider = IOcclusionHintProvider.NO_OP;
     private static volatile IEntityRenderBudgetProvider entityRenderBudgetProvider = IEntityRenderBudgetProvider.NO_OP;
     private static final CopyOnWriteArrayList<IRenderExtension> RENDER_EXTENSIONS = new CopyOnWriteArrayList<>();
 
-    private AureumSpiRegistry() {
+    private SpiRegistry() {
     }
 
     public static synchronized void setOcclusionHintProvider(IOcclusionHintProvider provider) {

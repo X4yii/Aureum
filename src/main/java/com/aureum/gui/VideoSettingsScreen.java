@@ -1,10 +1,10 @@
 package com.aureum.gui;
 
 import com.aureum.AureumMod;
-import com.aureum.config.AureumConfig;
-import com.aureum.engine.AureumWorldRenderer;
-import com.aureum.gui.components.AureumCommitSliderFloat;
-import com.aureum.gui.components.AureumCommitSliderInt;
+import com.aureum.config.EngineConfig;
+import com.aureum.engine.WorldRenderer;
+import com.aureum.gui.components.CommitSliderFloat;
+import com.aureum.gui.components.CommitSliderInt;
 import com.x4yi.x4ui.client.gui.base.GuiBaseScreen;
 import com.x4yi.x4ui.client.gui.component.GuiButton;
 import com.x4yi.x4ui.client.gui.component.GuiComponent;
@@ -27,7 +27,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.function.Supplier;
 
-public final class AureumVideoSettingsScreen extends GuiBaseScreen {
+public final class VideoSettingsScreen extends GuiBaseScreen {
     private enum Category {
         GENERAL("General"),
         QUALITY("Quality"),
@@ -63,14 +63,14 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
     private final List<Runnable> activeCommitters = new ArrayList<>();
     private boolean closingScreen = false;
 
-    public AureumVideoSettingsScreen(GuiScreen parent) {
+    public VideoSettingsScreen(GuiScreen parent) {
         super(parent, "Video Settings");
         this.dimColor = 0xB8080A10;
     }
 
     @Override
     protected void initComponents() {
-        setTheme(AureumTheme.INSTANCE);
+        setTheme(UiTheme.INSTANCE);
         tabButtons.clear();
         allOptions.clear();
         activeCommitters.clear();
@@ -79,12 +79,12 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
         int winW = Math.max(260, Math.min(this.width - 16, 560));
         int winH = Math.max(190, Math.min(this.height - 16, 330));
         this.window = createCenteredWindow(winW, winH);
-        this.window.setTheme(AureumTheme.INSTANCE);
+        this.window.setTheme(UiTheme.INSTANCE);
         this.window.setPadding(new Insets(8));
         this.window.setGap(6);
 
         GuiPanel header = GuiPanel.row(6);
-        header.addChild(new GuiLabel(0, 0, "Video Settings", AureumTheme.INSTANCE.getPrimaryColor()));
+        header.addChild(new GuiLabel(0, 0, "Video Settings", UiTheme.INSTANCE.getPrimaryColor()));
         header.addChild(GuiPanel.spacer());
 
         int searchW = winW < 360 ? 96 : 136;
@@ -117,7 +117,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
         window.addChild(this.contentScroll);
 
         GuiPanel footer = GuiPanel.row(6);
-        GuiButton resetBtn = new GuiButton(0, 0, 62, 18, net.minecraft.client.resources.I18n.format("aureum.gui.reset"), this::resetAureumDefaults);
+        GuiButton resetBtn = new GuiButton(0, 0, 62, 18, net.minecraft.client.resources.I18n.format("aureum.gui.reset"), this::resetDefaults);
         GuiButton reloadBtn = new GuiButton(0, 0, 62, 18, net.minecraft.client.resources.I18n.format("aureum.gui.reload"), this::recalculateHardwareDefaults);
         footer.addChild(resetBtn);
         footer.addChild(reloadBtn);
@@ -160,7 +160,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
 
     private void registerOptions() {
         GameSettings gs = this.mc.gameSettings;
-        AureumConfig cfg = AureumMod.getConfig();
+        EngineConfig cfg = AureumMod.getConfig();
 
         addIntSlider(Category.GENERAL, "Display & Camera", "Render Distance", "Visible chunk radius. Applies on release without clearing VRAM.",
                 2, com.aureum.engine.EngineConstants.MAX_RENDER_DISTANCE, 1, () -> gs.renderDistanceChunks,
@@ -190,7 +190,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
                 v -> v == 0 ? "Auto" : v + "x",
                 v -> VideoHotReloadCoordinator.applyGuiScale(v, () -> {
                     if (!this.closingScreen && this.mc != null) {
-                        this.mc.displayGuiScreen(new AureumVideoSettingsScreen(this.parentScreen));
+                        this.mc.displayGuiScreen(new VideoSettingsScreen(this.parentScreen));
                     }
                 }));
 
@@ -233,7 +233,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
         addCycle(Category.QUALITY, "Lighting & Graphics", "Dynamic Lights", "GPU light volume: OFF, FAST (10Hz), REALTIME.",
                 () -> cfg.dynamicLightMode.name(),
                 () -> {
-                    AureumConfig.DynamicLightMode[] vals = AureumConfig.DynamicLightMode.values();
+                    EngineConfig.DynamicLightMode[] vals = EngineConfig.DynamicLightMode.values();
                     cfg.dynamicLightMode = vals[(cfg.dynamicLightMode.ordinal() + 1) % vals.length];
                     VideoHotReloadCoordinator.applyShaderReload("DynLights");
                 });
@@ -279,7 +279,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
         addCycle(Category.QUALITY, "Details & Textures", "Better Grass", "Extends grass, mycelium, and podzol onto block sides (OFF, FAST, FANCY).",
                 () -> cfg.betterGrassMode.name(),
                 () -> {
-                    AureumConfig.BetterGrassMode[] vals = AureumConfig.BetterGrassMode.values();
+                    EngineConfig.BetterGrassMode[] vals = EngineConfig.BetterGrassMode.values();
                     cfg.betterGrassMode = vals[(cfg.betterGrassMode.ordinal() + 1) % vals.length];
                     VideoHotReloadCoordinator.applyEngineRestart("Better Grass");
                 });
@@ -354,7 +354,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
                 });
 
         addIntSlider(Category.QUALITY, "Atmosphere & Fog", "Fog Start", "Fog start distance in chunks (0 = Auto).",
-                AureumConfig.MIN_FOG_START_CHUNKS, AureumConfig.MAX_FOG_START_CHUNKS, 1, () -> cfg.fogStartChunks,
+                EngineConfig.MIN_FOG_START_CHUNKS, EngineConfig.MAX_FOG_START_CHUNKS, 1, () -> cfg.fogStartChunks,
                 v -> v == 0 ? "Auto" : v + " ch",
                 v -> {
                     cfg.fogStartChunks = v;
@@ -362,7 +362,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
                 });
 
         addFloatSlider(Category.QUALITY, "Atmosphere & Fog", "Fog Density", "Fog curve steepness multiplier.",
-                AureumConfig.MIN_FOG_DENSITY, AureumConfig.MAX_FOG_DENSITY, 0.1f, () -> cfg.fogDensity,
+                EngineConfig.MIN_FOG_DENSITY, EngineConfig.MAX_FOG_DENSITY, 0.1f, () -> cfg.fogDensity,
                 v -> String.format(Locale.ROOT, "%.1fx", v),
                 v -> {
                     cfg.fogDensity = v;
@@ -379,7 +379,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
         addCycle(Category.ENGINE, "Core Engine", "VRAM Budget", "High-level VRAM budget preset (AUTO adapts to detected hardware).",
                 () -> cfg.vramPreset.name(),
                 () -> {
-                    AureumConfig.VramPreset[] vals = AureumConfig.VramPreset.values();
+                    EngineConfig.VramPreset[] vals = EngineConfig.VramPreset.values();
                     cfg.vramPreset = vals[(cfg.vramPreset.ordinal() + 1) % vals.length];
                     VideoHotReloadCoordinator.applyEngineRestart("VRAM Budget");
                 });
@@ -391,7 +391,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
                     VideoHotReloadCoordinator.applyEngineRestart("Chunk Renderer");
                 });
 
-        int maxCores = Math.min(AureumConfig.MAX_MESHING_THREADS, Math.max(2, Runtime.getRuntime().availableProcessors()));
+        int maxCores = Math.min(EngineConfig.MAX_MESHING_THREADS, Math.max(2, Runtime.getRuntime().availableProcessors()));
         addIntSlider(Category.ENGINE, "Core Engine", "Meshing Threads", "Async chunk meshing worker count (0 = Auto).",
                 0, maxCores, 1, () -> Math.min(maxCores, cfg.meshingThreads),
                 v -> v == 0 ? "Auto" : v + "t",
@@ -404,7 +404,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
                 () -> cfg.enableCaveCulling,
                 () -> {
                     cfg.enableCaveCulling = !cfg.enableCaveCulling;
-                    AureumWorldRenderer.getInstance().invalidateCulling();
+                    WorldRenderer.getInstance().invalidateCulling();
                     VideoHotReloadCoordinator.applyInstant("Cave Culling", null);
                 });
 
@@ -412,7 +412,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
                 () -> cfg.enableCircularRenderDistance,
                 () -> {
                     cfg.enableCircularRenderDistance = !cfg.enableCircularRenderDistance;
-                    AureumWorldRenderer.getInstance().invalidateCulling();
+                    WorldRenderer.getInstance().invalidateCulling();
                     VideoHotReloadCoordinator.applyInstant("Circular Distance", null);
                 });
 
@@ -420,7 +420,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
                 () -> cfg.enableFogCulling,
                 () -> {
                     cfg.enableFogCulling = !cfg.enableFogCulling;
-                    AureumWorldRenderer.getInstance().invalidateCulling();
+                    WorldRenderer.getInstance().invalidateCulling();
                     VideoHotReloadCoordinator.applyInstant("Fog Culling", null);
                 });
 
@@ -453,7 +453,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
                 });
 
         addIntSlider(Category.POWER, "Background Throttling", "Unfocused FPS", "FPS cap while window is unfocused (0 = OFF).",
-                AureumConfig.MIN_UNFOCUSED_FPS, AureumConfig.MAX_UNFOCUSED_FPS, 5, () -> cfg.unfocusedMaxFps,
+                EngineConfig.MIN_UNFOCUSED_FPS, EngineConfig.MAX_UNFOCUSED_FPS, 5, () -> cfg.unfocusedMaxFps,
                 v -> v == 0 ? "OFF" : String.valueOf(v),
                 v -> {
                     cfg.unfocusedMaxFps = v;
@@ -461,7 +461,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
                 });
 
         addIntSlider(Category.POWER, "Background Throttling", "Minimized FPS", "FPS cap while window is minimized (0 = OFF).",
-                AureumConfig.MIN_MINIMIZED_FPS, AureumConfig.MAX_MINIMIZED_FPS, 5, () -> cfg.minimizedMaxFps,
+                EngineConfig.MIN_MINIMIZED_FPS, EngineConfig.MAX_MINIMIZED_FPS, 5, () -> cfg.minimizedMaxFps,
                 v -> v == 0 ? "OFF" : String.valueOf(v),
                 v -> {
                     cfg.minimizedMaxFps = v;
@@ -478,7 +478,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
         addCycle(Category.EXTRA, "HUD & Debug", "Show FPS", "On-screen FPS counter mode.",
                 () -> cfg.fpsDisplayMode.name(),
                 () -> {
-                    AureumConfig.FpsDisplayMode[] vals = AureumConfig.FpsDisplayMode.values();
+                    EngineConfig.FpsDisplayMode[] vals = EngineConfig.FpsDisplayMode.values();
                     cfg.fpsDisplayMode = vals[(cfg.fpsDisplayMode.ordinal() + 1) % vals.length];
                     VideoHotReloadCoordinator.applyInstant("Show FPS", null);
                 });
@@ -498,7 +498,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
                 });
 
         addFloatSlider(Category.EXTRA, "Zoom", "Zoom Level", "Base zoom magnification divisor.",
-                AureumConfig.MIN_ZOOM_DIVISOR, AureumConfig.MAX_ZOOM_DIVISOR, 0.5f, () -> cfg.zoomDivisor,
+                EngineConfig.MIN_ZOOM_DIVISOR, EngineConfig.MAX_ZOOM_DIVISOR, 0.5f, () -> cfg.zoomDivisor,
                 v -> String.format(Locale.ROOT, "%.1fx", v),
                 v -> {
                     cfg.zoomDivisor = v;
@@ -548,9 +548,9 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
     ) {
         Supplier<GuiComponent> factory = () -> {
             State<Integer> state = new State<>(Math.max(min, Math.min(max, valueGetter.getAsInt())));
-            GuiLabel valLabel = new GuiLabel(0, 0, formatter.apply(state.get()), AureumTheme.INSTANCE.getPrimaryColor());
+            GuiLabel valLabel = new GuiLabel(0, 0, formatter.apply(state.get()), UiTheme.INSTANCE.getPrimaryColor());
             valLabel.setWidth(36);
-            AureumCommitSliderInt slider = new AureumCommitSliderInt(
+            CommitSliderInt slider = new CommitSliderInt(
                     76, 14, state, min, max, step,
                     v -> {
                         valLabel.setText(formatter.apply(v));
@@ -586,9 +586,9 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
     ) {
         Supplier<GuiComponent> factory = () -> {
             State<Float> state = new State<>(Math.max(min, Math.min(max, valueGetter.get())));
-            GuiLabel valLabel = new GuiLabel(0, 0, formatter.apply(state.get()), AureumTheme.INSTANCE.getPrimaryColor());
+            GuiLabel valLabel = new GuiLabel(0, 0, formatter.apply(state.get()), UiTheme.INSTANCE.getPrimaryColor());
             valLabel.setWidth(36);
-            AureumCommitSliderFloat slider = new AureumCommitSliderFloat(
+            CommitSliderFloat slider = new CommitSliderFloat(
                     76, 14, state, min, max, step,
                     v -> {
                         valLabel.setText(formatter.apply(v));
@@ -716,7 +716,7 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
         row.setFlexDirection(FlexDirection.HORIZONTAL);
         row.setAlignItems(FlexAlign.CENTER);
         row.setPadding(new Insets(2, 4, 0, 4));
-        GuiLabel lbl = new GuiLabel(0, 0, title.toUpperCase(Locale.ROOT), AureumTheme.INSTANCE.getPrimaryColor());
+        GuiLabel lbl = new GuiLabel(0, 0, title.toUpperCase(Locale.ROOT), UiTheme.INSTANCE.getPrimaryColor());
         lbl.setWidth(width - 8);
         row.addChild(lbl);
         return row;
@@ -728,14 +728,14 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
         tile.setAlignItems(FlexAlign.CENTER);
         tile.setPadding(new Insets(4, 8, 4, 8));
         tile.setGap(6);
-        tile.setBackgroundColor(AureumTheme.INSTANCE.getCardBackgroundColor());
-        tile.setBorderColor(AureumTheme.INSTANCE.getCardBorderColor());
+        tile.setBackgroundColor(UiTheme.INSTANCE.getCardBackgroundColor());
+        tile.setBorderColor(UiTheme.INSTANCE.getCardBorderColor());
         tile.setBorderWidth(1);
         tile.setCornerRadius(4);
         tile.setTooltip(entry.tooltip);
 
         GuiComponent control = entry.controlFactory.get();
-        GuiLabel lbl = new GuiLabel(0, 0, entry.title, AureumTheme.INSTANCE.getTextColor());
+        GuiLabel lbl = new GuiLabel(0, 0, entry.title, UiTheme.INSTANCE.getTextColor());
         lbl.setFlexGrow(1.0f);
         lbl.setWidth(Math.max(40, cardW - control.getWidth() - 22));
         tile.addChild(lbl);
@@ -753,23 +753,23 @@ public final class AureumVideoSettingsScreen extends GuiBaseScreen {
     private void recalculateHardwareDefaults() {
         activeCommitters.clear();
         AureumMod.recalculateHardwareConfig();
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isActive() || renderer.isCircuitBreakerTripped()) {
             renderer.resetCircuitBreakerAndReload();
         } else if (this.mc != null && this.mc.renderGlobal != null) {
             this.mc.renderGlobal.loadRenderers();
         }
         if (this.mc != null) {
-            this.mc.displayGuiScreen(new AureumVideoSettingsScreen(this.parentScreen));
+            this.mc.displayGuiScreen(new VideoSettingsScreen(this.parentScreen));
         }
     }
 
-    private void resetAureumDefaults() {
+    private void resetDefaults() {
         activeCommitters.clear();
         AureumMod.getConfig().resetToDefaults();
         com.aureum.features.entitymodels.cem.CemRegistry.getInstance().reapplyAll();
         com.aureum.features.entitymodels.random.RandomEntitiesManager.getInstance().clearWorldCache();
         VideoHotReloadCoordinator.applyEngineRestart("Reset");
-        this.mc.displayGuiScreen(new AureumVideoSettingsScreen(this.parentScreen));
+        this.mc.displayGuiScreen(new VideoSettingsScreen(this.parentScreen));
     }
 }

@@ -1,7 +1,7 @@
 package com.aureum.gui;
 
 import com.aureum.AureumMod;
-import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.engine.WorldRenderer;
 import net.minecraft.client.Minecraft;
 
 public final class VideoHotReloadCoordinator {
@@ -22,13 +22,13 @@ public final class VideoHotReloadCoordinator {
             mc.gameSettings.renderDistanceChunks = chunks;
             mc.gameSettings.saveOptions();
         }
-        AureumWorldRenderer.getInstance().invalidateCulling();
+        WorldRenderer.getInstance().invalidateCulling();
         return "Applied Render Distance (" + chunks + " chunks) without clearing VRAM";
     }
 
     public static String applyShaderReload(String statusMessage) {
         AureumMod.saveConfigAndRefreshProfile();
-        AureumWorldRenderer.getInstance().reloadShaders();
+        WorldRenderer.getInstance().reloadShaders();
         return statusMessage;
     }
 
@@ -38,7 +38,7 @@ public final class VideoHotReloadCoordinator {
             mc.gameSettings.ambientOcclusion = aoLevel;
             mc.gameSettings.saveOptions();
         }
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isActive()) {
             renderer.onReloadRenderers();
         } else if (mc != null && mc.renderGlobal != null) {
@@ -75,7 +75,7 @@ public final class VideoHotReloadCoordinator {
 
     public static String applyEngineRestart(String statusMessage) {
         AureumMod.saveConfigAndRefreshProfile();
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         renderer.onReloadRenderers();
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && mc.renderGlobal != null && mc.world != null) {

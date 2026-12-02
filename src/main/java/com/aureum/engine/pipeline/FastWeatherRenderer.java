@@ -1,7 +1,7 @@
 package com.aureum.engine.pipeline;
 
 import com.aureum.AureumMod;
-import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.engine.WorldRenderer;
 import com.aureum.engine.culling.FrustumCuller;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.WorldClient;
@@ -102,8 +102,8 @@ public final class FastWeatherRenderer {
 
     public boolean render(float partialTicks) {
         Minecraft mc = Minecraft.getMinecraft();
-        AureumWorldRenderer aureum = AureumWorldRenderer.getInstance();
-        if (!AureumMod.getConfig().enableFastWeather || !aureum.isActive() || mc.world == null) {
+        WorldRenderer renderer = WorldRenderer.getInstance();
+        if (!AureumMod.getConfig().enableFastWeather || !renderer.isActive() || mc.world == null) {
             return false;
         }
         WorldClient world = mc.world;
@@ -145,7 +145,7 @@ public final class FastWeatherRenderer {
                 cachedTick = worldTick;
             }
 
-            FrustumCuller frustum = aureum.getFrustumCuller();
+            FrustumCuller frustum = renderer.getFrustumCuller();
             int side = range * 2 + 1;
             int minYBound = Math.max(0, playerY - range);
             int maxYBound = Math.min(world.getHeight() - 1, playerY + range);

@@ -1,6 +1,6 @@
 package com.aureum.mixin.client;
 
-import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.engine.WorldRenderer;
 import com.aureum.features.dynamiclights.DynamicLightManager;
 import com.aureum.features.dynamiclights.DynamicLightSampler;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.Mixin;
 public abstract class MixinEntity {
     @WrapMethod(method = "getBrightnessForRender", require = 0)
     private int aureum$wrapBrightnessForRender(Operation<Integer> original) {
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         boolean applyDyn = renderer.isApplyingEntityDynamicLight();
         if (applyDyn) {
             renderer.setSamplingStaticLightOnly(true);

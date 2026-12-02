@@ -16,7 +16,7 @@ public final class HardwareAutoConfigurator {
     private HardwareAutoConfigurator() {
     }
 
-    public static void applyRecommended(AureumConfig config, HardwareDetector.HardwareReport hw) {
+    public static void applyRecommended(EngineConfig config, HardwareDetector.HardwareReport hw) {
         if (config == null || hw == null) {
             return;
         }
@@ -33,13 +33,13 @@ public final class HardwareAutoConfigurator {
         config.enableFastWeather = true;
 
         if (hw.isLikelyIntegratedGpu() || hw.logicalCores() <= 4) {
-            config.dynamicLightMode = AureumConfig.DynamicLightMode.OFF;
+            config.dynamicLightMode = EngineConfig.DynamicLightMode.OFF;
             config.maxDynamicLights = 16;
         } else if (hw.isHighEndDiscreteGpu()) {
-            config.dynamicLightMode = AureumConfig.DynamicLightMode.REALTIME;
+            config.dynamicLightMode = EngineConfig.DynamicLightMode.REALTIME;
             config.maxDynamicLights = 64;
         } else {
-            config.dynamicLightMode = AureumConfig.DynamicLightMode.FAST;
+            config.dynamicLightMode = EngineConfig.DynamicLightMode.FAST;
             config.maxDynamicLights = 32;
         }
 
@@ -47,12 +47,12 @@ public final class HardwareAutoConfigurator {
         config.sanitize();
     }
 
-    public static RuntimeSettings resolveRuntime(AureumConfig config, HardwareDetector.HardwareReport hw) {
+    public static RuntimeSettings resolveRuntime(EngineConfig config, HardwareDetector.HardwareReport hw) {
         int threads = config.meshingThreads > 0
-                ? Math.max(1, Math.min(AureumConfig.MAX_MESHING_THREADS, config.meshingThreads))
+                ? Math.max(1, Math.min(EngineConfig.MAX_MESHING_THREADS, config.meshingThreads))
                 : computeRecommendedThreads(hw);
         int vramBudgetMb = resolveVramBudgetMb(config.vramPreset, hw);
-        int dynamicLights = Math.max(AureumConfig.MIN_DYNAMIC_LIGHTS, Math.min(AureumConfig.MAX_DYNAMIC_LIGHTS, config.maxDynamicLights));
+        int dynamicLights = Math.max(EngineConfig.MIN_DYNAMIC_LIGHTS, Math.min(EngineConfig.MAX_DYNAMIC_LIGHTS, config.maxDynamicLights));
         boolean modernActive = config.enableChunkRenderer && hw != null && hw.supportsModernMdiBackend();
         return new RuntimeSettings(threads, vramBudgetMb, dynamicLights, modernActive);
     }
@@ -68,23 +68,23 @@ public final class HardwareAutoConfigurator {
         return Math.min(12, Math.max(4, cores - 2));
     }
 
-    public static AureumConfig.VramPreset computeRecommendedVramPreset(HardwareDetector.HardwareReport hw) {
+    public static EngineConfig.VramPreset computeRecommendedVramPreset(HardwareDetector.HardwareReport hw) {
         if (hw == null) {
-            return AureumConfig.VramPreset.BALANCED;
+            return EngineConfig.VramPreset.BALANCED;
         }
         if (hw.isLikelyIntegratedGpu()
                 || (hw.detectedVramMb() > 0L && hw.detectedVramMb() < 3072L)
                 || hw.systemRamMb() <= 8192L) {
-            return AureumConfig.VramPreset.CONSERVATIVE;
+            return EngineConfig.VramPreset.CONSERVATIVE;
         }
         if (hw.isHighEndDiscreteGpu()) {
-            return AureumConfig.VramPreset.GENEROUS;
+            return EngineConfig.VramPreset.GENEROUS;
         }
-        return AureumConfig.VramPreset.BALANCED;
+        return EngineConfig.VramPreset.BALANCED;
     }
 
-    public static int resolveVramBudgetMb(AureumConfig.VramPreset preset, HardwareDetector.HardwareReport hw) {
-        AureumConfig.VramPreset effective = (preset == null || preset == AureumConfig.VramPreset.AUTO)
+    public static int resolveVramBudgetMb(EngineConfig.VramPreset preset, HardwareDetector.HardwareReport hw) {
+        EngineConfig.VramPreset effective = (preset == null || preset == EngineConfig.VramPreset.AUTO)
                 ? computeRecommendedVramPreset(hw)
                 : preset;
         return switch (effective) {

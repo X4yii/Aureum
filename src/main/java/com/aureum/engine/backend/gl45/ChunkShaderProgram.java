@@ -1,7 +1,7 @@
 package com.aureum.engine.backend.gl45;
 
 import com.aureum.AureumMod;
-import com.aureum.config.AureumConfig;
+import com.aureum.config.EngineConfig;
 import com.aureum.config.HardwareDetector;
 import com.aureum.features.dynamiclights.GpuLightVolume;
 import com.aureum.features.dynamiclights.UniformLightBuffer;
@@ -23,7 +23,7 @@ public final class ChunkShaderProgram {
         initialize(AureumMod.getConfig().dynamicLightMode);
     }
 
-    public void initialize(AureumConfig.DynamicLightMode lightMode) {
+    public void initialize(EngineConfig.DynamicLightMode lightMode) {
         String baseVertSrc = prepareBaseVertexSource(GlShaderUtils.loadResource("/assets/aureum/shaders/chunk.vert"));
         String baseFragSrc = GlShaderUtils.loadResource("/assets/aureum/shaders/chunk.frag");
 
@@ -42,8 +42,8 @@ public final class ChunkShaderProgram {
             nextCutoutFast = linkVariant(packedVertSrc, cutoutFragSrc, true);
             nextTranslucentFast = linkVariant(baseVertSrc, baseFragSrc, false);
 
-            AureumConfig.DynamicLightMode effectiveMode = lightMode != null ? lightMode : AureumConfig.DynamicLightMode.FAST;
-            if (effectiveMode == AureumConfig.DynamicLightMode.OFF) {
+            EngineConfig.DynamicLightMode effectiveMode = lightMode != null ? lightMode : EngineConfig.DynamicLightMode.FAST;
+            if (effectiveMode == EngineConfig.DynamicLightMode.OFF) {
                 nextSolidLit = nextSolidFast;
                 nextCutoutLit = nextCutoutFast;
                 nextTranslucentLit = nextTranslucentFast;

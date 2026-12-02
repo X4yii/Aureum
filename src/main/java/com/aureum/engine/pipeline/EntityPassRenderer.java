@@ -157,7 +157,7 @@ public final class EntityPassRenderer {
 
             var provider = world.getChunkProvider();
             if (pass == 0) {
-                var budgetProvider = com.aureum.api.spi.AureumSpiRegistry.getEntityRenderBudgetProvider();
+                var budgetProvider = com.aureum.api.spi.SpiRegistry.getEntityRenderBudgetProvider();
                 boolean hasBudgetProvider = budgetProvider != com.aureum.api.spi.IEntityRenderBudgetProvider.NO_OP;
                 var colIt = Long2IntMaps.fastIterator(visibleColumnMasks);
                 while (colIt.hasNext()) {

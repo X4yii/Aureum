@@ -6,12 +6,12 @@ import com.x4yi.x4ui.common.State;
 import java.util.Objects;
 import java.util.function.IntConsumer;
 
-public final class AureumCommitSliderInt extends GuiSliderInt {
+public final class CommitSliderInt extends GuiSliderInt {
     private final IntConsumer onPreview;
     private final IntConsumer onCommit;
     private Integer committedValue;
 
-    public AureumCommitSliderInt(
+    public CommitSliderInt(
             int width,
             int height,
             State<Integer> state,

@@ -1,6 +1,6 @@
 package com.aureum.engine.culling;
 
-import com.aureum.api.spi.AureumSpiRegistry;
+import com.aureum.api.spi.SpiRegistry;
 import com.aureum.api.spi.IOcclusionHintProvider;
 import com.aureum.engine.EngineConstants;
 import com.aureum.engine.backend.CameraState;
@@ -212,7 +212,7 @@ public final class HierarchicalVisibilityCuller {
             boolean enableCaveCulling,
             boolean enableCircularDistance
     ) {
-        IOcclusionHintProvider hints = AureumSpiRegistry.getOcclusionHintProvider();
+        IOcclusionHintProvider hints = SpiRegistry.getOcclusionHintProvider();
 
         int planeSize = diameter * diameter;
         int activeCells = planeSize * GRID_Y;

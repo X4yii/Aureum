@@ -1,7 +1,7 @@
 package com.aureum.engine;
 
 import com.aureum.AureumMod;
-import com.aureum.config.AureumConfig;
+import com.aureum.config.EngineConfig;
 import com.aureum.config.HardwareAutoConfigurator;
 import com.aureum.core.FrameTimeTracker;
 import com.aureum.core.particle.ParticleCullingManager;
@@ -35,8 +35,8 @@ import net.minecraft.util.BlockRenderLayer;
 
 import java.util.Set;
 
-public final class AureumWorldRenderer {
-    private static final AureumWorldRenderer INSTANCE = new AureumWorldRenderer();
+public final class WorldRenderer {
+    private static final WorldRenderer INSTANCE = new WorldRenderer();
     private static final long UPLOAD_BUDGET_NS = 1_500_000L;
     private static final long CAPTURE_BUDGET_NS = 1_500_000L;
     private static final long WORKER_STALL_THRESHOLD_NS = 2_000_000_000L;
@@ -91,11 +91,11 @@ public final class AureumWorldRenderer {
     private boolean samplingStaticLightOnly = false;
     private volatile boolean activeDynamicLightsPresent = false;
 
-    private AureumWorldRenderer() {
+    private WorldRenderer() {
         visibleColumnMasks.defaultReturnValue(0);
     }
 
-    public static AureumWorldRenderer getInstance() {
+    public static WorldRenderer getInstance() {
         return INSTANCE;
     }
 
@@ -206,7 +206,7 @@ public final class AureumWorldRenderer {
             this.cullingDirty = true;
             this.visibleCollectionDirty = true;
             this.lifecycleState = LifecycleState.ACTIVE;
-            AureumMod.LOGGER.info("AureumWorldRenderer activated with {} ({} worker threads).",
+            AureumMod.LOGGER.info("WorldRenderer activated with {} ({} worker threads).",
                     backend.getName(), runtime.meshingThreads());
         } catch (Throwable t) {
             AureumMod.LOGGER.error("Failed to initialize GL45MDIBackend; falling back to vanilla renderer.", t);
@@ -322,9 +322,9 @@ public final class AureumWorldRenderer {
         }
         meshingPipeline.checkStalledWorkers(WORKER_STALL_THRESHOLD_NS);
 
-        AureumConfig cfg = AureumMod.getConfig();
+        EngineConfig cfg = AureumMod.getConfig();
         HardwareAutoConfigurator.RuntimeSettings runtime = AureumMod.getRuntimeSettings();
-        if (cfg.dynamicLightMode != AureumConfig.DynamicLightMode.OFF && runtime != null && runtime.maxDynamicLights() > 0) {
+        if (cfg.dynamicLightMode != EngineConfig.DynamicLightMode.OFF && runtime != null && runtime.maxDynamicLights() > 0) {
             int camBlockX = (int) Math.floor(entityX);
             int camBlockY = (int) Math.floor(entityY);
             int camBlockZ = (int) Math.floor(entityZ);
@@ -718,6 +718,6 @@ public final class AureumWorldRenderer {
         activeWorld = null;
         lastCamera = null;
         lastRealCamera = null;
-        com.aureum.api.AureumTelemetryApi.publishInactive();
+        com.aureum.api.TelemetryApi.publishInactive();
     }
 }

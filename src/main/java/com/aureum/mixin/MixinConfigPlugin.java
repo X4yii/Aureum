@@ -28,7 +28,7 @@ public final class MixinConfigPlugin implements IMixinConfigPlugin {
         }
         mixinsEnabled = true;
         try {
-            Mixins.registerErrorHandlerClass("com.aureum.mixin.AureumMixinErrorHandler");
+            Mixins.registerErrorHandlerClass("com.aureum.mixin.MixinErrorHandler");
         } catch (Throwable ignored) {
         }
     }

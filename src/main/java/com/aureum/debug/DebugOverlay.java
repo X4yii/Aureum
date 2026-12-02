@@ -7,17 +7,17 @@ import com.aureum.config.HardwareDetector;
 import com.aureum.core.FrameTimeTracker;
 import com.aureum.core.memory.OffHeapArenaManager;
 import com.aureum.core.particle.ParticleCullingManager;
-import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.engine.WorldRenderer;
 import com.aureum.engine.backend.ChunkRenderBackend;
 import com.aureum.features.animations.SmartAnimationTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 
-public final class AureumF3Overlay {
+public final class DebugOverlay {
     @SubscribeEvent
     public void onDebugOverlayText(RenderGameOverlayEvent.Text event) {
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         FrameTimeTracker tracker = FrameTimeTracker.getInstance();
 
         if (!Minecraft.getMinecraft().gameSettings.showDebugInfo || !AureumMod.getConfig().enableF3Overlay) {

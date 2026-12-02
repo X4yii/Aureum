@@ -1,7 +1,7 @@
 package com.aureum.gui;
 
 import com.aureum.AureumMod;
-import com.aureum.config.AureumConfig;
+import com.aureum.config.EngineConfig;
 import com.aureum.core.FrameTimeTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
@@ -19,7 +19,7 @@ public final class FpsHud {
     private static final int TEXT_MUTED = 0xFF8C96A6;
 
     private long lastTextRefreshNs = 0L;
-    private AureumConfig.FpsDisplayMode lastMode = null;
+    private EngineConfig.FpsDisplayMode lastMode = null;
     private String cachedText = "";
 
     @SubscribeEvent
@@ -29,9 +29,9 @@ public final class FpsHud {
         }
 
         Minecraft mc = Minecraft.getMinecraft();
-        AureumConfig cfg = AureumMod.getConfig();
+        EngineConfig cfg = AureumMod.getConfig();
         if (mc == null || mc.fontRenderer == null || mc.gameSettings.showDebugInfo
-                || cfg.fpsDisplayMode == AureumConfig.FpsDisplayMode.OFF) {
+                || cfg.fpsDisplayMode == EngineConfig.FpsDisplayMode.OFF) {
             return;
         }
 
@@ -74,23 +74,23 @@ public final class FpsHud {
         GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
     }
 
-    public static String extractAdvancedLeadText(AureumConfig.FpsDisplayMode mode, String text) {
-        if (mode != AureumConfig.FpsDisplayMode.ADVANCED || text == null) {
+    public static String extractAdvancedLeadText(EngineConfig.FpsDisplayMode mode, String text) {
+        if (mode != EngineConfig.FpsDisplayMode.ADVANCED || text == null) {
             return null;
         }
         int sep = text.indexOf(" |");
         return sep > 0 ? text.substring(0, sep) : null;
     }
 
-    public static String buildDisplayText(AureumConfig.FpsDisplayMode mode) {
-        if (mode == null || mode == AureumConfig.FpsDisplayMode.OFF) {
+    public static String buildDisplayText(EngineConfig.FpsDisplayMode mode) {
+        if (mode == null || mode == EngineConfig.FpsDisplayMode.OFF) {
             return "";
         }
         FrameTimeTracker tracker = FrameTimeTracker.getInstance();
         if (!tracker.hasSamples()) {
             return "";
         }
-        if (mode == AureumConfig.FpsDisplayMode.SIMPLE) {
+        if (mode == EngineConfig.FpsDisplayMode.SIMPLE) {
             return tracker.getAvgFps() + " FPS";
         }
         return String.format(Locale.ROOT, "%d FPS | 1%% %d | %.1f ms (P95 %.1f)",

@@ -1,12 +1,12 @@
 package com.aureum;
 
 import com.aureum.compat.IncompatibleModRegistry;
-import com.aureum.gui.AureumGuiOpener;
-import com.aureum.config.AureumConfig;
+import com.aureum.gui.GuiOpener;
+import com.aureum.config.EngineConfig;
 import com.aureum.config.HardwareAutoConfigurator;
 import com.aureum.config.HardwareDetector;
 import com.aureum.core.memory.OffHeapArenaManager;
-import com.aureum.debug.AureumF3Overlay;
+import com.aureum.debug.DebugOverlay;
 import com.aureum.features.colormaps.CustomColormapManager;
 import com.aureum.features.ctm.CtmModpackConfig;
 import com.aureum.features.ctm.CtmRegistry;
@@ -40,7 +40,7 @@ public final class AureumMod {
     public static final String VERSION = "@{MOD_VERSION}";
     public static final Logger LOGGER = LogManager.getLogger("Aureum");
 
-    private static AureumConfig config;
+    private static EngineConfig config;
     private static Path configPath;
     private static HardwareDetector.HardwareReport hardwareReport;
     private static HardwareAutoConfigurator.RuntimeSettings runtimeSettings;
@@ -56,7 +56,7 @@ public final class AureumMod {
             return;
         }
         configPath = configDir.resolve("aureum.cfg");
-        config = AureumConfig.loadOrCreate(configPath);
+        config = EngineConfig.loadOrCreate(configPath);
         CtmModpackConfig.loadOrCreate(event.getModConfigurationDirectory().toPath().resolve("aureum_ctm.cfg"));
         MinecraftForge.EVENT_BUS.register(CtmRegistry.getInstance());
         offHeapArenaManager = new OffHeapArenaManager();
@@ -71,11 +71,11 @@ public final class AureumMod {
             return;
         }
         if (config == null) {
-            config = AureumConfig.defaults();
+            config = EngineConfig.defaults();
         }
         ZoomController.registerKeybind();
         MinecraftForge.EVENT_BUS.register(ZoomController.getInstance());
-        MinecraftForge.EVENT_BUS.register(new AureumF3Overlay());
+        MinecraftForge.EVENT_BUS.register(new DebugOverlay());
         if (Minecraft.getMinecraft().getResourceManager() instanceof IReloadableResourceManager rrm) {
             rrm.registerReloadListener(rm -> com.aureum.core.ResourcePackScanner.invalidateCache());
             rrm.registerReloadListener(com.aureum.engine.pipeline.FastCloudRenderer.getInstance());
@@ -99,7 +99,7 @@ public final class AureumMod {
                 return;
             }
             if (compatibilityBlocked) {
-                net.minecraft.client.gui.GuiScreen screen = AureumGuiOpener.createCompatibilityScreen(
+                net.minecraft.client.gui.GuiScreen screen = GuiOpener.createCompatibilityScreen(
                         event.getGui(),
                         IncompatibleModRegistry.getDetectedIncompatible(),
                         IncompatibleModRegistry.getDetectedReplaced()
@@ -114,7 +114,7 @@ public final class AureumMod {
             }
             shownNotice = true;
             if (!getConfig().suppressReplacedModsNotice && IncompatibleModRegistry.hasReplacedMods()) {
-                net.minecraft.client.gui.GuiScreen screen = AureumGuiOpener.createCompatibilityScreen(
+                net.minecraft.client.gui.GuiScreen screen = GuiOpener.createCompatibilityScreen(
                         event.getGui(),
                         java.util.List.of(),
                         IncompatibleModRegistry.getDetectedReplaced()
@@ -146,7 +146,7 @@ public final class AureumMod {
             return;
         }
         if (config == null) {
-            config = AureumConfig.defaults();
+            config = EngineConfig.defaults();
         }
         hardwareReport = HardwareDetector.detect();
         if (!config.hardwareInitialized) {
@@ -178,7 +178,7 @@ public final class AureumMod {
 
     public static void recalculateHardwareConfig() {
         if (config == null) {
-            config = AureumConfig.defaults();
+            config = EngineConfig.defaults();
         }
         if (hardwareReport == null) {
             hardwareReport = HardwareDetector.detect();
@@ -202,9 +202,9 @@ public final class AureumMod {
         }
     }
 
-    public static AureumConfig getConfig() {
+    public static EngineConfig getConfig() {
         if (config == null) {
-            config = AureumConfig.defaults();
+            config = EngineConfig.defaults();
         }
         return config;
     }

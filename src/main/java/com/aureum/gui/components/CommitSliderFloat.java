@@ -5,12 +5,12 @@ import com.x4yi.x4ui.common.State;
 
 import java.util.function.Consumer;
 
-public final class AureumCommitSliderFloat extends GuiSliderFloat {
+public final class CommitSliderFloat extends GuiSliderFloat {
     private final Consumer<Float> onPreview;
     private final Consumer<Float> onCommit;
     private float committedValue;
 
-    public AureumCommitSliderFloat(
+    public CommitSliderFloat(
             int width,
             int height,
             State<Float> state,

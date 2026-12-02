@@ -1,6 +1,6 @@
 package com.aureum.mixin.client;
 
-import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.engine.WorldRenderer;
 import com.aureum.engine.pipeline.FastCloudRenderer;
 import com.aureum.features.customsky.CustomSkyRenderer;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
@@ -30,7 +30,7 @@ public abstract class MixinRenderGlobal {
 
     @Unique
     private void aureum$releaseVanillaRenderResources() {
-        if (AureumWorldRenderer.getInstance().isActive()) {
+        if (WorldRenderer.getInstance().isActive()) {
             RenderGlobalAccessor acc = (RenderGlobalAccessor) this;
             ViewFrustum frustum = acc.getViewFrustum();
             if (frustum != null) {
@@ -51,13 +51,13 @@ public abstract class MixinRenderGlobal {
         } finally {
             aureum$inSetWorld = false;
         }
-        AureumWorldRenderer.getInstance().onWorldChanged(worldClientIn);
+        WorldRenderer.getInstance().onWorldChanged(worldClientIn);
         aureum$releaseVanillaRenderResources();
     }
 
     @Inject(method = "loadRenderers", at = @At("HEAD"), cancellable = true)
     private void aureum$beforeLoadRenderers(CallbackInfo ci) {
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isReloadingResources()) {
             ci.cancel();
             return;
@@ -92,9 +92,9 @@ public abstract class MixinRenderGlobal {
     @Inject(method = "loadRenderers", at = @At("TAIL"))
     private void aureum$onLoadRenderers(CallbackInfo ci) {
         if (!aureum$inSetWorld
-                && !AureumWorldRenderer.getInstance().isReloadingResources()
-                && !AureumWorldRenderer.getInstance().isCircuitBreakerTripped()) {
-            AureumWorldRenderer.getInstance().onReloadRenderers();
+                && !WorldRenderer.getInstance().isReloadingResources()
+                && !WorldRenderer.getInstance().isCircuitBreakerTripped()) {
+            WorldRenderer.getInstance().onReloadRenderers();
             aureum$releaseVanillaRenderResources();
         }
     }
@@ -108,7 +108,7 @@ public abstract class MixinRenderGlobal {
             boolean playerSpectator,
             CallbackInfo ci
     ) {
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isReloadingResources()) {
             ci.cancel();
             return;
@@ -132,7 +132,7 @@ public abstract class MixinRenderGlobal {
 
     @Inject(method = "updateChunks", at = @At("HEAD"), cancellable = true)
     private void aureum$onUpdateChunks(long finishTimeNano, CallbackInfo ci) {
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isHandlingRenderers()) {
             ci.cancel();
         }
@@ -146,7 +146,7 @@ public abstract class MixinRenderGlobal {
             Entity entityIn,
             CallbackInfoReturnable<Integer> cir
     ) {
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isReloadingResources()) {
             cir.setReturnValue(0);
             return;
@@ -171,7 +171,7 @@ public abstract class MixinRenderGlobal {
             float partialTicks,
             CallbackInfo ci
     ) {
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isReloadingResources()) {
             ci.cancel();
             return;
@@ -200,7 +200,7 @@ public abstract class MixinRenderGlobal {
             double z,
             CallbackInfo ci
     ) {
-        if (AureumWorldRenderer.getInstance().isActive()
+        if (WorldRenderer.getInstance().isActive()
                 && FastCloudRenderer.getInstance().render(partialTicks, x, y, z)) {
             ci.cancel();
         }
@@ -232,7 +232,7 @@ public abstract class MixinRenderGlobal {
 
     @Inject(method = "notifyLightSet", at = @At("TAIL"))
     private void aureum$onNotifyLightSet(BlockPos pos, CallbackInfo ci) {
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isActive() && pos != null) {
             renderer.markLightUpdate(pos.getX(), pos.getY(), pos.getZ());
             Set<BlockPos> lightUpdates = ((RenderGlobalAccessor) this).getSetLightUpdates();
@@ -244,7 +244,7 @@ public abstract class MixinRenderGlobal {
 
     @Inject(method = "getDebugInfoRenders", at = @At("HEAD"), cancellable = true)
     private void aureum$onGetDebugInfoRenders(CallbackInfoReturnable<String> cir) {
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isHandlingRenderers()) {
             var stats = renderer.getBackendStats();
             cir.setReturnValue("C: " + stats.visibleSections() + "/" + stats.activeSections()
@@ -254,14 +254,14 @@ public abstract class MixinRenderGlobal {
 
     @Inject(method = "stopChunkUpdates", at = @At("HEAD"), cancellable = true)
     private void aureum$onStopChunkUpdates(CallbackInfo ci) {
-        if (AureumWorldRenderer.getInstance().isHandlingRenderers()) {
+        if (WorldRenderer.getInstance().isHandlingRenderers()) {
             ci.cancel();
         }
     }
 
     @Inject(method = "hasNoChunkUpdates", at = @At("HEAD"), cancellable = true)
     private void aureum$onHasNoChunkUpdates(CallbackInfoReturnable<Boolean> cir) {
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isHandlingRenderers()) {
             cir.setReturnValue(renderer.hasNoChunkUpdates());
         }
@@ -289,7 +289,7 @@ public abstract class MixinRenderGlobal {
             boolean updateImmediately,
             CallbackInfo ci
     ) {
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isHandlingRenderers()) {
             if (renderer.isActive()) {
                 renderer.markBlockRangeDirty(minX, minY, minZ, maxX, maxY, maxZ);

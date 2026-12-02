@@ -1,6 +1,6 @@
 package com.aureum.mixin.client;
 
-import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.engine.WorldRenderer;
 import com.aureum.engine.pipeline.FastWeatherRenderer;
 import com.aureum.features.zoom.ZoomController;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
@@ -18,7 +18,7 @@ public abstract class MixinEntityRenderer {
         if (ZoomController.getInstance().shouldHideHand()) {
             return;
         }
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         renderer.setRenderingHand(true);
         try {
             original.call(partialTicks, pass);

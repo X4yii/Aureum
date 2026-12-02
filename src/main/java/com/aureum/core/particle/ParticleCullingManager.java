@@ -1,6 +1,6 @@
 package com.aureum.core.particle;
 
-import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.engine.WorldRenderer;
 import com.aureum.engine.culling.FrustumCuller;
 import com.aureum.engine.pipeline.particle.ParticleAccessor;
 import net.minecraft.client.Minecraft;
@@ -28,7 +28,7 @@ public final class ParticleCullingManager {
         lastFrameCulled = culledCount;
         renderedCount = 0;
         culledCount = 0;
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         cachedActive = renderer.isActive();
         cachedFrustum = cachedActive ? renderer.getFrustumCuller() : null;
         Minecraft mc = Minecraft.getMinecraft();

@@ -1,6 +1,6 @@
 package com.aureum.mixin.client;
 
-import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.engine.WorldRenderer;
 import com.aureum.features.colormaps.CustomColormapManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.entity.Entity;
@@ -16,7 +16,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class MixinWorld {
     @Inject(method = "getCombinedLight", at = @At("RETURN"), cancellable = true, require = 0)
     private void aureum$applyDynamicLightToEntities(BlockPos pos, int lightValue, CallbackInfoReturnable<Integer> cir) {
-        if (!AureumWorldRenderer.hasActiveEntityDynamicLights()) {
+        if (!WorldRenderer.hasActiveEntityDynamicLights()) {
             return;
         }
         World self = (World) (Object) this;
@@ -27,7 +27,7 @@ public abstract class MixinWorld {
         if (mc == null || !mc.isCallingFromMinecraftThread()) {
             return;
         }
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         if (!renderer.isApplyingEntityDynamicLight() || renderer.isSamplingStaticLightOnly() || pos == null) {
             return;
         }

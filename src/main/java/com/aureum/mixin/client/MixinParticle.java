@@ -1,7 +1,7 @@
 package com.aureum.mixin.client;
 
 import com.aureum.AureumMod;
-import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.engine.WorldRenderer;
 import com.aureum.engine.pipeline.particle.FastParticleRenderer;
 import com.aureum.engine.pipeline.particle.ParticleAccessor;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
@@ -25,7 +25,7 @@ public abstract class MixinParticle {
 
     @WrapMethod(method = "getBrightnessForRender", require = 0)
     private int aureum$wrapBrightnessForRender(float partialTick, Operation<Integer> original) {
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         if (!renderer.isActive()) {
             return original.call(partialTick);
         }
@@ -77,7 +77,7 @@ public abstract class MixinParticle {
 
     @Unique
     private static int applyDynamicLight(int baseLight, double px, double py, double pz) {
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         if (!renderer.isActive() || renderer.getActiveDynamicLightCount() <= 0) {
             return baseLight;
         }

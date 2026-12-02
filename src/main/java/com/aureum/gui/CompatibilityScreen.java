@@ -74,7 +74,7 @@ public final class CompatibilityScreen extends GuiBaseScreen {
 
     @Override
     protected void initComponents() {
-        setTheme(AureumTheme.INSTANCE);
+        setTheme(UiTheme.INSTANCE);
 
         int winW = computeWindowWidth(this.width);
         int winH = computeWindowHeight(this.height);
@@ -82,7 +82,7 @@ public final class CompatibilityScreen extends GuiBaseScreen {
         int accentColor = this.blocking ? ACCENT_INCOMPAT : ACCENT_REPLACED;
 
         this.window = createCenteredWindow(winW, winH);
-        this.window.setTheme(AureumTheme.INSTANCE);
+        this.window.setTheme(UiTheme.INSTANCE);
         this.window.setPadding(new Insets(10));
         this.window.setGap(8);
 
@@ -246,7 +246,7 @@ public final class CompatibilityScreen extends GuiBaseScreen {
         card.setFlexDirection(FlexDirection.VERTICAL);
         card.setPadding(new Insets(6, 8, 6, 8));
         card.setGap(3);
-        card.setBackgroundColor(AureumTheme.INSTANCE.getCardBackgroundColor());
+        card.setBackgroundColor(UiTheme.INSTANCE.getCardBackgroundColor());
         card.setBorderColor(borderColor);
         card.setBorderWidth(1);
         card.setCornerRadius(4);
@@ -262,7 +262,7 @@ public final class CompatibilityScreen extends GuiBaseScreen {
         int badgeW = measureText(badgeText, this.fontRenderer) + 10;
 
         String headerText = safeString(entry.displayName()) + " (" + safeString(entry.modId()) + ")";
-        GuiLabel nameLabel = new GuiLabel(0, 0, headerText, AureumTheme.INSTANCE.getTextColor());
+        GuiLabel nameLabel = new GuiLabel(0, 0, headerText, UiTheme.INSTANCE.getTextColor());
         nameLabel.setFlexGrow(1.0f);
         nameLabel.setWidth(Math.max(40, innerW - badgeW - 8));
         topRow.addChild(nameLabel);

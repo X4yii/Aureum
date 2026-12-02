@@ -1,7 +1,7 @@
 package com.aureum.engine.pipeline.particle;
 
 import com.aureum.AureumMod;
-import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.engine.WorldRenderer;
 import com.aureum.engine.EngineConstants;
 import com.aureum.engine.backend.CameraState;
 import com.aureum.engine.backend.GLStateTracker;
@@ -142,7 +142,7 @@ public final class FastParticleRenderer {
             float partialTicks,
             float rotX, float rotZ, float rotYZ, float rotXY, float rotXZ
     ) {
-        if (!AureumMod.getConfig().enableFastParticles || !AureumWorldRenderer.getInstance().isActive()) {
+        if (!AureumMod.getConfig().enableFastParticles || !WorldRenderer.getInstance().isActive()) {
             return false;
         }
         if (!(particle instanceof ParticleAccessor acc) || !isStandardParticleClass(particle.getClass())) {
@@ -303,14 +303,14 @@ public final class FastParticleRenderer {
         queuedCount = 0;
 
         GlMatrixCapture.copyLastMvp(mvp);
-        AureumWorldRenderer aureum = AureumWorldRenderer.getInstance();
+        WorldRenderer aureum = WorldRenderer.getInstance();
         aureum.ensureFogCapturedForFrame();
         Minecraft mc = Minecraft.getMinecraft();
         try (GLStateTracker.Scope ignored = GLStateTracker.pushMdiState()) {
             boolean dynLightsBound = false;
             try {
                 boolean hasActiveLights = aureum.getActiveDynamicLightCount() > 0
-                        && AureumMod.getConfig().dynamicLightMode != com.aureum.config.AureumConfig.DynamicLightMode.OFF;
+                        && AureumMod.getConfig().dynamicLightMode != com.aureum.config.EngineConfig.DynamicLightMode.OFF;
                 dynLightsBound = hasActiveLights && aureum.bindDynamicLightsUbo();
                 if (dynLightsBound) {
                     aureum.bindDynamicLightVolume();

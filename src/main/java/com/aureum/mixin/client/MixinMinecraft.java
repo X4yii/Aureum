@@ -3,7 +3,7 @@ package com.aureum.mixin.client;
 import com.aureum.AureumMod;
 import com.aureum.core.DynamicFpsController;
 import com.aureum.features.customsky.CustomSkyRenderer;
-import com.aureum.gui.AureumGuiOpener;
+import com.aureum.gui.GuiOpener;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import net.minecraft.client.Minecraft;
@@ -34,7 +34,7 @@ public abstract class MixinMinecraft {
     private void aureum$replaceVideoSettings(GuiScreen guiScreenIn, CallbackInfo ci) {
         if (guiScreenIn != null && guiScreenIn.getClass() == GuiVideoSettings.class && !GuiScreen.isShiftKeyDown()) {
             Minecraft mc = (Minecraft) (Object) this;
-            if (AureumGuiOpener.tryOpenVideoSettings(mc, mc.currentScreen)) {
+            if (GuiOpener.tryOpenVideoSettings(mc, mc.currentScreen)) {
                 ci.cancel();
             }
         }
@@ -47,23 +47,23 @@ public abstract class MixinMinecraft {
 
     @Inject(method = "updateDisplay", at = @At("HEAD"), require = 0)
     private void aureum$finishFrameBeforeSwap(CallbackInfo ci) {
-        com.aureum.engine.AureumWorldRenderer.getInstance().endFrame();
+        com.aureum.engine.WorldRenderer.getInstance().endFrame();
     }
 
     @WrapMethod(method = "refreshResources", require = 0)
     private void aureum$wrapRefreshResources(Operation<Void> original) {
-        com.aureum.engine.AureumWorldRenderer.getInstance().pauseMeshingForResourceReload();
+        com.aureum.engine.WorldRenderer.getInstance().pauseMeshingForResourceReload();
         try {
             original.call();
         } finally {
-            com.aureum.engine.AureumWorldRenderer.getInstance().resumeAfterResourceReload();
+            com.aureum.engine.WorldRenderer.getInstance().resumeAfterResourceReload();
         }
     }
 
     @Inject(method = "shutdownMinecraftApplet", at = @At("HEAD"), require = 0)
     private void aureum$destroyImmediateBuffer(CallbackInfo ci) {
         com.aureum.features.zoom.ZoomController.getInstance().restoreOnShutdown((Minecraft) (Object) this);
-        com.aureum.engine.AureumWorldRenderer.getInstance().shutdown();
+        com.aureum.engine.WorldRenderer.getInstance().shutdown();
         com.aureum.features.entitymodels.cem.CemRegistry.getInstance().shutdown();
         CustomSkyRenderer.getInstance().destroy();
         AureumMod.closeOffHeapArenaManager();

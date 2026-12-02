@@ -1,7 +1,7 @@
 package com.aureum.engine.meshing;
 
 import com.aureum.AureumMod;
-import com.aureum.config.AureumConfig;
+import com.aureum.config.EngineConfig;
 import com.aureum.core.memory.OffHeapArenaManager;
 import com.aureum.engine.EngineConstants;
 import com.aureum.engine.backend.ChunkRenderBackend;
@@ -269,9 +269,9 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
         BlockRendererDispatcher dispatcher = mc.getBlockRendererDispatcher();
         BlockColors blockColors = mc.getBlockColors();
         boolean useSmoothAo = mc.gameSettings.ambientOcclusion != 0;
-        AureumConfig cfg = AureumMod.getConfig();
+        EngineConfig cfg = AureumMod.getConfig();
         boolean ctmEnabled = cfg.enableCtm;
-        AureumConfig.BetterGrassMode betterGrassMode = cfg.betterGrassMode;
+        EngineConfig.BetterGrassMode betterGrassMode = cfg.betterGrassMode;
         boolean betterSnowEnabled = cfg.enableBetterSnow;
         BlockPos.MutableBlockPos worldPos = scratch.worldPos;
         int baseX = slice.getChunkX() << 4;
@@ -436,7 +436,7 @@ public final class ChunkMeshingPipeline implements AutoCloseable {
                                     if (quads.isEmpty()) {
                                         continue;
                                     }
-                                    IBlockState bgOverride = (!isChiselCtmModel && betterGrassMode != AureumConfig.BetterGrassMode.OFF)
+                                    IBlockState bgOverride = (!isChiselCtmModel && betterGrassMode != EngineConfig.BetterGrassMode.OFF)
                                             ? BetterGrassSnowEvaluator.resolveBetterGrassOverride(slice, layerState, lx, ly, lz, face, betterGrassMode)
                                             : null;
                                     TextureAtlasSprite bgSprite = null;

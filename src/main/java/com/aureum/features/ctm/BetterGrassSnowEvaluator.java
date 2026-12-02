@@ -1,6 +1,6 @@
 package com.aureum.features.ctm;
 
-import com.aureum.config.AureumConfig;
+import com.aureum.config.EngineConfig;
 import com.aureum.engine.meshing.WorldSlice;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockBush;
@@ -26,9 +26,9 @@ public final class BetterGrassSnowEvaluator {
             IBlockState state,
             int lx, int ly, int lz,
             EnumFacing face,
-            AureumConfig.BetterGrassMode mode
+            EngineConfig.BetterGrassMode mode
     ) {
-        if (mode == null || mode == AureumConfig.BetterGrassMode.OFF || face == null || face.getAxis().isVertical()) {
+        if (mode == null || mode == EngineConfig.BetterGrassMode.OFF || face == null || face.getAxis().isVertical()) {
             return null;
         }
         Block block = state.getBlock();
@@ -40,7 +40,7 @@ public final class BetterGrassSnowEvaluator {
         }
 
         boolean selfSnowy = isSnowAbove(slice, lx, ly, lz);
-        if (mode == AureumConfig.BetterGrassMode.FAST) {
+        if (mode == EngineConfig.BetterGrassMode.FAST) {
             return selfSnowy ? Blocks.SNOW.getDefaultState() : state;
         }
 

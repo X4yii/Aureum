@@ -8,8 +8,8 @@ import net.minecraftforge.fml.common.Loader;
 
 import java.util.List;
 
-public final class AureumGuiOpener {
-    private AureumGuiOpener() {
+public final class GuiOpener {
+    private GuiOpener() {
     }
 
     public static boolean tryOpenVideoSettings(Minecraft mc, GuiScreen parent) {
@@ -42,7 +42,7 @@ public final class AureumGuiOpener {
 
     private static final class ScreenBridge {
         static void openVideoSettings(Minecraft mc, GuiScreen parent) {
-            mc.displayGuiScreen(new AureumVideoSettingsScreen(parent));
+            mc.displayGuiScreen(new VideoSettingsScreen(parent));
         }
 
         static GuiScreen createCompatibilityScreen(

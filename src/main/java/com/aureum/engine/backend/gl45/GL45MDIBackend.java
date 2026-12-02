@@ -2,8 +2,8 @@ package com.aureum.engine.backend.gl45;
 
 import com.aureum.AureumMod;
 import com.aureum.api.IRenderExtension;
-import com.aureum.api.spi.AureumSpiRegistry;
-import com.aureum.config.AureumConfig;
+import com.aureum.api.spi.SpiRegistry;
+import com.aureum.config.EngineConfig;
 import com.aureum.engine.backend.CameraState;
 import com.aureum.engine.backend.ChunkRenderBackend;
 import com.aureum.engine.backend.GLStateTracker;
@@ -139,7 +139,7 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
             WorldClient world,
             DynamicLightManager manager,
             int camBlockX, int camBlockY, int camBlockZ,
-            AureumConfig.DynamicLightMode mode
+            EngineConfig.DynamicLightMode mode
     ) {
         if (initialized) {
             lightVolume.updateAndPropagate(world, manager, lightUbo, camBlockX, camBlockY, camBlockZ, mode);
@@ -313,7 +313,7 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
             return;
         }
 
-        List<IRenderExtension> extensions = AureumSpiRegistry.getRenderExtensions();
+        List<IRenderExtension> extensions = SpiRegistry.getRenderExtensions();
         for (int i = 0, n = extensions.size(); i < n; i++) {
             try {
                 extensions.get(i).onPreRenderPass(pass, camera);

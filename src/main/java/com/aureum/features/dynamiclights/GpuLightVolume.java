@@ -1,6 +1,6 @@
 package com.aureum.features.dynamiclights;
 
-import com.aureum.config.AureumConfig;
+import com.aureum.config.EngineConfig;
 import com.aureum.engine.backend.gl45.GlShaderUtils;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.GlStateManager;
@@ -77,9 +77,9 @@ public final class GpuLightVolume {
             int camBlockX,
             int camBlockY,
             int camBlockZ,
-            AureumConfig.DynamicLightMode mode
+            EngineConfig.DynamicLightMode mode
     ) {
-        if (!initialized || world == null || manager == null || mode == AureumConfig.DynamicLightMode.OFF) {
+        if (!initialized || world == null || manager == null || mode == EngineConfig.DynamicLightMode.OFF) {
             lastLightCount = 0;
             lastLightHash = 0L;
             return;
@@ -92,7 +92,7 @@ public final class GpuLightVolume {
         }
 
         long now = System.nanoTime();
-        long minIntervalNs = mode == AureumConfig.DynamicLightMode.FAST
+        long minIntervalNs = mode == EngineConfig.DynamicLightMode.FAST
                 ? FAST_MODE_INTERVAL_NS
                 : REALTIME_MODE_INTERVAL_NS;
         int targetOx = camBlockX - OpacityVolumeGrid.HALF_X;

@@ -1,7 +1,7 @@
 package com.aureum.mixin.client;
 
 import com.aureum.AureumMod;
-import com.aureum.config.AureumConfig;
+import com.aureum.config.EngineConfig;
 import com.aureum.features.entitymodels.cem.CemRegistry;
 import com.aureum.features.entitymodels.cem.render.CemRenderContext;
 import com.aureum.features.entitymodels.random.RandomEntitiesManager;
@@ -25,7 +25,7 @@ public abstract class MixinRender<T extends Entity> {
 
     @WrapMethod(method = "bindEntityTexture", require = 0)
     private boolean aureum$wrapBindEntityTexture(T entity, Operation<Boolean> original) {
-        AureumConfig cfg = AureumMod.getConfig();
+        EngineConfig cfg = AureumMod.getConfig();
         boolean cemActive = cfg.enableCem && CemRegistry.getInstance().hasActiveDefinitions();
         boolean randActive = cfg.enableRandomEntities && RandomEntitiesManager.getInstance().hasActiveVariants();
         if (!cemActive && !randActive) {
@@ -47,7 +47,7 @@ public abstract class MixinRender<T extends Entity> {
     private void aureum$wrapDoRender(
             T entity, double x, double y, double z, float entityYaw, float partialTicks, Operation<Void> original
     ) {
-        AureumConfig cfg = AureumMod.getConfig();
+        EngineConfig cfg = AureumMod.getConfig();
         boolean cemActive = cfg.enableCem && CemRegistry.getInstance().hasActiveDefinitions();
         boolean randActive = cfg.enableRandomEntities && RandomEntitiesManager.getInstance().hasActiveVariants();
         if (!cemActive && !randActive) {
@@ -71,7 +71,7 @@ public abstract class MixinRender<T extends Entity> {
         if (location == null) {
             return null;
         }
-        AureumConfig cfg = AureumMod.getConfig();
+        EngineConfig cfg = AureumMod.getConfig();
         boolean cemActive = cfg.enableCem && CemRegistry.getInstance().hasActiveDefinitions();
         boolean randActive = cfg.enableRandomEntities && RandomEntitiesManager.getInstance().hasActiveVariants();
         if (!cemActive && !randActive) {

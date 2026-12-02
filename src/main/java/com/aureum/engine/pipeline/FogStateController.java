@@ -1,7 +1,7 @@
 package com.aureum.engine.pipeline;
 
 import com.aureum.AureumMod;
-import com.aureum.config.AureumConfig;
+import com.aureum.config.EngineConfig;
 import com.aureum.engine.backend.CameraState;
 import com.aureum.engine.backend.ChunkRenderBackend;
 import com.aureum.features.colormaps.CustomColormapManager;
@@ -75,7 +75,7 @@ public final class FogStateController {
         float dtSec = lastUpdateNs == 0L ? 0.016f : Math.min(0.1f, Math.max(0.0f, (now - lastUpdateNs) * 1e-9f));
         lastUpdateNs = now;
 
-        AureumConfig cfg = AureumMod.getConfig();
+        EngineConfig cfg = AureumMod.getConfig();
         if (cfg.enableCustomColormaps && CustomColormapManager.getInstance().hasFogColormaps() && world != null && realCamera != null) {
             int cx = (int) Math.floor(realCamera.x());
             int cy = Math.max(0, Math.min(255, (int) Math.floor(realCamera.y())));

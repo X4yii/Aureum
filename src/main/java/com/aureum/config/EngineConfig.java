@@ -6,7 +6,7 @@ import net.minecraftforge.common.config.Configuration;
 import java.nio.file.Path;
 import java.util.Locale;
 
-public final class AureumConfig {
+public final class EngineConfig {
     public static final String CAT_ENGINE = "engine";
     public static final String CAT_QUALITY = "quality";
     public static final String CAT_POWER = "power";
@@ -98,12 +98,12 @@ public final class AureumConfig {
 
     public int meshingThreads = 0;
 
-    public static AureumConfig defaults() {
-        return new AureumConfig();
+    public static EngineConfig defaults() {
+        return new EngineConfig();
     }
 
-    public static AureumConfig loadOrCreate(Path path) {
-        AureumConfig cfg = new AureumConfig();
+    public static EngineConfig loadOrCreate(Path path) {
+        EngineConfig cfg = new EngineConfig();
         Configuration forge = new Configuration(path.toFile());
         forge.load();
         cfg.syncFromForge(forge);
@@ -123,7 +123,7 @@ public final class AureumConfig {
     }
 
     public void resetToDefaults() {
-        AureumConfig def = defaults();
+        EngineConfig def = defaults();
         this.hardwareInitialized = def.hardwareInitialized;
         this.vramPreset = def.vramPreset;
         this.enableChunkRenderer = def.enableChunkRenderer;

@@ -2,10 +2,10 @@ package com.aureum.gui;
 
 import com.x4yi.x4ui.client.gui.utils.DefaultTheme;
 
-public final class AureumTheme extends DefaultTheme {
-    public static final AureumTheme INSTANCE = new AureumTheme();
+public final class UiTheme extends DefaultTheme {
+    public static final UiTheme INSTANCE = new UiTheme();
 
-    private AureumTheme() {
+    private UiTheme() {
     }
 
     @Override

@@ -1,7 +1,7 @@
 package com.aureum.mixin.client;
 
 import com.aureum.core.particle.ParticleCullingManager;
-import com.aureum.engine.AureumWorldRenderer;
+import com.aureum.engine.WorldRenderer;
 import com.aureum.engine.pipeline.particle.FastParticleRenderer;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
@@ -18,7 +18,7 @@ import org.spongepowered.asm.mixin.injection.At;
 public abstract class MixinParticleManager {
     @WrapMethod(method = "renderParticles", require = 0)
     private void aureum$wrapRenderParticles(Entity entityIn, float partialTicks, Operation<Void> original) {
-        AureumWorldRenderer renderer = AureumWorldRenderer.getInstance();
+        WorldRenderer renderer = WorldRenderer.getInstance();
         renderer.setRenderingParticles(true);
         FastParticleRenderer.getInstance().beginRenderParticles();
         try {

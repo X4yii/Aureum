@@ -1,7 +1,7 @@
 package com.aureum.core;
 
 import com.aureum.AureumMod;
-import com.aureum.config.AureumConfig;
+import com.aureum.config.EngineConfig;
 import org.lwjgl.opengl.Display;
 
 public final class DynamicFpsController {
@@ -12,7 +12,7 @@ public final class DynamicFpsController {
     }
 
     public static int applyLimit(int vanillaLimit) {
-        AureumConfig cfg = AureumMod.getConfig();
+        EngineConfig cfg = AureumMod.getConfig();
         if (cfg == null || !cfg.enableDynamicFps) {
             lastFocused = true;
             lastVisible = true;
@@ -59,7 +59,7 @@ public final class DynamicFpsController {
     }
 
     public static boolean shouldPauseAnimations() {
-        AureumConfig cfg = AureumMod.getConfig();
+        EngineConfig cfg = AureumMod.getConfig();
         if (cfg == null || !cfg.enableDynamicFps || !cfg.pauseAnimationsWhenUnfocused) {
             return false;
         }

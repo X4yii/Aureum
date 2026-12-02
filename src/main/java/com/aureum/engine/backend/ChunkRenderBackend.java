@@ -1,6 +1,6 @@
 package com.aureum.engine.backend;
 
-import com.aureum.config.AureumConfig;
+import com.aureum.config.EngineConfig;
 import com.aureum.core.memory.OffHeapArenaManager;
 import com.aureum.engine.culling.SectionVisibility;
 import com.aureum.engine.meshing.FacingBucket;
@@ -32,7 +32,7 @@ public interface ChunkRenderBackend {
             WorldClient world,
             DynamicLightManager manager,
             int camBlockX, int camBlockY, int camBlockZ,
-            AureumConfig.DynamicLightMode mode
+            EngineConfig.DynamicLightMode mode
     ) {
     }
 

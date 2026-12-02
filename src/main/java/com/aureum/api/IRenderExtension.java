@@ -3,7 +3,7 @@ package com.aureum.api;
 import com.aureum.engine.backend.CameraState;
 import com.aureum.engine.backend.RenderPassType;
 
-@AureumExperimentalApi
+@ExperimentalApi
 public interface IRenderExtension {
     default void onPreRenderPass(RenderPassType pass, CameraState camera) {
     }

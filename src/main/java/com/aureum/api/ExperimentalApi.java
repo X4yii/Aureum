@@ -9,5 +9,5 @@ import java.lang.annotation.Target;
 @Documented
 @Retention(RetentionPolicy.CLASS)
 @Target({ElementType.TYPE, ElementType.METHOD, ElementType.PACKAGE})
-public @interface AureumExperimentalApi {
+public @interface ExperimentalApi {
 }

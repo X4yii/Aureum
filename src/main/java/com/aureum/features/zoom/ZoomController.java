@@ -1,7 +1,7 @@
 package com.aureum.features.zoom;
 
 import com.aureum.AureumMod;
-import com.aureum.config.AureumConfig;
+import com.aureum.config.EngineConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.settings.KeyBinding;
 import net.minecraftforge.client.event.EntityViewRenderEvent;
@@ -12,8 +12,8 @@ import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import org.lwjgl.input.Keyboard;
 
 public final class ZoomController {
-    public static final float MIN_SCROLL_DIVISOR = AureumConfig.MIN_ZOOM_DIVISOR;
-    public static final float MAX_SCROLL_DIVISOR = AureumConfig.MAX_ZOOM_DIVISOR;
+    public static final float MIN_SCROLL_DIVISOR = EngineConfig.MIN_ZOOM_DIVISOR;
+    public static final float MAX_SCROLL_DIVISOR = EngineConfig.MAX_ZOOM_DIVISOR;
 
     private static final ZoomController INSTANCE = new ZoomController();
     private static KeyBinding zoomKey;
@@ -45,7 +45,7 @@ public final class ZoomController {
     }
 
     public boolean shouldHideHand() {
-        AureumConfig cfg = AureumMod.getConfig();
+        EngineConfig cfg = AureumMod.getConfig();
         return cfg.enableZoom && cfg.zoomHideHand && (wasZoomHeld || currentDivisor > 1.02f);
     }
 
@@ -75,11 +75,11 @@ public final class ZoomController {
 
     @SubscribeEvent
     public void onFovModifier(EntityViewRenderEvent.FOVModifier event) {
-        if (com.aureum.engine.AureumWorldRenderer.getInstance().isRenderingHand()) {
+        if (com.aureum.engine.WorldRenderer.getInstance().isRenderingHand()) {
             return;
         }
         Minecraft mc = Minecraft.getMinecraft();
-        AureumConfig cfg = AureumMod.getConfig();
+        EngineConfig cfg = AureumMod.getConfig();
         if (mc == null || mc.gameSettings == null) {
             return;
         }
@@ -118,14 +118,14 @@ public final class ZoomController {
 
         float target = held ? activeScrollDivisor : 1.0f;
         currentDivisor = stepDivisor(currentDivisor, target, cfg.zoomSmooth, dt);
-        if (currentDivisor > 1.001f && !com.aureum.engine.AureumWorldRenderer.getInstance().isRenderingHand()) {
+        if (currentDivisor > 1.001f && !com.aureum.engine.WorldRenderer.getInstance().isRenderingHand()) {
             event.setFOV(Math.max(1.0f, event.getFOV() / currentDivisor));
         }
     }
 
     @SubscribeEvent
     public void onMouseInput(MouseEvent event) {
-        AureumConfig cfg = AureumMod.getConfig();
+        EngineConfig cfg = AureumMod.getConfig();
         if (!cfg.enableZoom || !cfg.zoomScroll || !wasZoomHeld) {
             return;
         }
