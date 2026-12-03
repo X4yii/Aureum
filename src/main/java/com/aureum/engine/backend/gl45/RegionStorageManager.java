@@ -74,11 +74,14 @@ final class RegionStorageManager {
         if (slot == null) {
             return null;
         }
+        int prevRegionVis = region.visibleCount;
         if (region.addVisibleSlot(slot, facingMask, frameNumber)) {
             visibleRegions.add(region);
         }
-        frameVisiblePassMask |= slot.passMask;
-        visibleSectionCount++;
+        if (region.visibleCount > prevRegionVis) {
+            frameVisiblePassMask |= slot.passMask;
+            visibleSectionCount++;
+        }
         return slot.animatedSpriteIds;
     }
 
@@ -121,6 +124,8 @@ final class RegionStorageManager {
             ChunkRenderBackend.SectionMeshData mesh,
             SharedIndexBuffer sharedIbo,
             StagingUploadBuffer stagingBuffer,
+            int metaBufferId,
+            int translucentIboId,
             long deferFrameId,
             boolean useDsa
     ) {
@@ -155,6 +160,8 @@ final class RegionStorageManager {
                     Math.floorDiv(sectionY, EngineConstants.REGION_SIZE_Y),
                     Math.floorDiv(chunkZ, EngineConstants.REGION_SIZE_Z),
                     sharedIbo,
+                    metaBufferId,
+                    translucentIboId,
                     useDsa
             );
             if (region == null) {
@@ -163,16 +170,26 @@ final class RegionStorageManager {
             }
             regions.put(regionKey, region);
         }
+        int prevVisible = region.visibleCount;
         if (!region.uploadSection(sectionKey, mesh, stagingBuffer, deferFrameId)) {
             failedAllocationsTotal++;
             if (region.isEmpty()) {
                 regions.remove(regionKey);
+                visibleRegions.remove(region);
                 if (cachedRegion == region) {
                     cachedRegion = null;
                     cachedRegionKey = Long.MIN_VALUE;
                 }
                 region.destroy();
+                recomputeVisibleStats();
             }
+            return;
+        }
+        if (region.visibleCount != prevVisible) {
+            if (region.visibleCount == 0) {
+                visibleRegions.remove(region);
+            }
+            recomputeVisibleStats();
         }
     }
 
@@ -188,23 +205,19 @@ final class RegionStorageManager {
     }
 
     private void removeSectionGeometryOnly(long regionKey, RenderRegion region, long sectionKey, long deferFrameId) {
+        int prevVisible = region.visibleCount;
         boolean removed = region.removeSection(sectionKey, deferFrameId);
-        if (removed) {
-            if (visibleSectionCount > 0) {
-                visibleSectionCount--;
-            }
+        if (removed && region.visibleCount != prevVisible) {
             if (region.visibleCount == 0) {
                 visibleRegions.remove(region);
             }
-            int mask = 0;
-            for (int i = 0, n = visibleRegions.size(); i < n; i++) {
-                mask |= visibleRegions.get(i).visiblePassMask;
-            }
-            frameVisiblePassMask = mask;
+            recomputeVisibleStats();
         }
         if (region.isEmpty()) {
             regions.remove(regionKey);
-            visibleRegions.remove(region);
+            if (visibleRegions.remove(region)) {
+                recomputeVisibleStats();
+            }
             if (cachedRegion == region) {
                 cachedRegion = null;
                 cachedRegionKey = Long.MIN_VALUE;
@@ -213,9 +226,33 @@ final class RegionStorageManager {
         }
     }
 
+    private void recomputeVisibleStats() {
+        int count = 0;
+        int mask = 0;
+        for (int i = 0, n = visibleRegions.size(); i < n; i++) {
+            RenderRegion r = visibleRegions.get(i);
+            count += r.visibleCount;
+            mask |= r.visiblePassMask;
+        }
+        visibleSectionCount = count;
+        frameVisiblePassMask = mask;
+    }
+
     void flushDeferredFrees(long completedFrameId) {
         for (RenderRegion region : regions.values()) {
             region.flushDeferredFrees(completedFrameId);
+        }
+    }
+
+    void rebindAllMetaBuffers(int newMetaBufferId) {
+        for (RenderRegion region : regions.values()) {
+            region.rebindMetaBuffer(newMetaBufferId);
+        }
+    }
+
+    void rebindAllTranslucentIbos(int newTranslucentIboId) {
+        for (RenderRegion region : regions.values()) {
+            region.rebindTranslucentIbo(newTranslucentIboId);
         }
     }
 
@@ -223,11 +260,15 @@ final class RegionStorageManager {
         if (vramBudgetBytes == Long.MAX_VALUE || regions.isEmpty()) {
             return;
         }
-        long totalVram = 0L;
+        long totalUsed = 0L;
+        long totalCapacity = 0L;
         for (RenderRegion r : regions.values()) {
-            totalVram += r.getUsedVramBytes();
+            totalUsed += r.getUsedVramBytes();
+            totalCapacity += r.getCapacityVramBytes();
         }
-        if (totalVram <= vramBudgetBytes) {
+        long highWater = (vramBudgetBytes * 9L) / 10L;
+        long lowWater = (vramBudgetBytes * 8L) / 10L;
+        if (totalUsed <= vramBudgetBytes && totalCapacity < highWater) {
             return;
         }
 
@@ -249,13 +290,14 @@ final class RegionStorageManager {
         });
 
         for (RenderRegion r : candidates) {
-            if (totalVram <= vramBudgetBytes) {
+            if (totalUsed <= vramBudgetBytes && totalCapacity <= lowWater) {
                 break;
             }
             if (r.lastUsedFrame >= frameNumber - 2 || visibleRegions.contains(r)) {
                 continue;
             }
-            totalVram -= r.getUsedVramBytes();
+            totalUsed -= r.getUsedVramBytes();
+            totalCapacity -= r.getCapacityVramBytes();
             int beforeEvict = evictedSectionKeys.size();
             r.collectSectionKeys(evictedSectionKeys);
             for (int k = beforeEvict, end = evictedSectionKeys.size(); k < end; k++) {
@@ -324,6 +366,8 @@ final class RegionStorageManager {
         cachedRegion = null;
         cachedRegionKey = Long.MIN_VALUE;
         visibleRegions.clear();
+        visibleSectionCount = 0;
+        frameVisiblePassMask = 0;
         sectionVisibilityMasks.clear();
         for (RenderRegion r : regions.values()) {
             r.destroy();

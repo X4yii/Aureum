@@ -31,6 +31,7 @@ uniform float uFogDensity;
 out vec2 vTexCoord;
 out vec2 vLightCoord;
 out vec4 vColor;
+out vec3 vRelPos;
 out float vFogFactor;
 
 float sampleParticleGridNonOpaque(vec3 p, ivec3 gridDim) {
@@ -116,6 +117,7 @@ void main() {
 
     vec3 pos = aRelPos + offset;
     gl_Position = uModelViewProj * vec4(pos, 1.0);
+    vRelPos = pos;
 
     float u = (vid >= 2) ? aUvRect.x : aUvRect.z;
     float v = (vid == 1 || vid == 2) ? aUvRect.y : aUvRect.w;
@@ -134,10 +136,11 @@ void main() {
         } else {
             float fogDist = length(pos);
             float t = clamp((fogDist - uFogStart) / (uFogEnd - uFogStart), 0.0, 1.0);
+            float s = smoothstep(0.0, 1.0, t);
             if (uFogDensity > 0.0 && abs(uFogDensity - 1.0) > 1e-4) {
-                fogFactor = t >= 1.0 ? 0.0 : pow(max(1e-6, 1.0 - smoothstep(0.0, 1.0, t)), uFogDensity);
+                fogFactor = t >= 1.0 ? 0.0 : pow(max(1e-6, 1.0 - s), uFogDensity);
             } else {
-                fogFactor = 1.0 - t;
+                fogFactor = 1.0 - s;
             }
         }
     } else if (uFogMode == 2) {

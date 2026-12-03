@@ -1,15 +1,11 @@
 #version 430 compatibility
-#extension GL_ARB_shader_draw_parameters : enable
 
 layout(location = 0) in vec3 aPosRaw;
 layout(location = 1) in vec2 aLightNorm;
 layout(location = 2) in vec4 aColor;
 layout(location = 3) in vec2 aTexCoord;
 layout(location = 4) in vec4 aNormalFlags;
-
-layout(std430, binding = 0) readonly buffer SectionMetaBuffer {
-    ivec4 sectionOrigins[];
-};
+layout(location = 5) in ivec4 aSectionOrigin;
 
 #ifdef DYNAMIC_LIGHTS_VERTEX
 layout(std140, binding = 1) uniform DynamicLightsUBO {
@@ -22,6 +18,7 @@ uniform sampler3D uDynLightGrid;
 uniform usampler3D uOpacityGrid;
 uniform ivec3 uLightGridRelOrigin;
 uniform int uSmoothLight;
+uniform int uHasLightVolume;
 
 float evalTorchLightAt(int i, vec3 worldRelBlock) {
     vec4 posRadSq = uLightPosRadius[i];
@@ -124,7 +121,7 @@ float evalVolumeDynLight(uint mask, vec3 worldRelBlock, vec3 normalFlagsXYZ, flo
     if (uLightCount.x <= 0) {
         return 0.0;
     }
-    const ivec3 gridDim = ivec3(48, 32, 48);
+    ivec3 gridDim = textureSize(uDynLightGrid, 0);
     vec3 gridCoord = worldRelBlock - vec3(uLightGridRelOrigin);
     if (all(greaterThanEqual(gridCoord, vec3(0.5))) && all(lessThan(gridCoord, vec3(gridDim) - 0.5))) {
         float val;
@@ -160,24 +157,33 @@ uniform float uFogDensity;
 out vec2 vTexCoord;
 out vec2 vLightCoord;
 out vec4 vColor;
+out vec3 vRelPos;
 #ifndef PACK_FOG_IN_ALPHA
 out float vFogFactor;
 #endif
 
 void main() {
-    ivec4 meta = sectionOrigins[gl_BaseInstanceARB];
+    ivec4 meta = aSectionOrigin;
     vec3 localPos = -8.0 + aPosRaw * (1.0 / 2048.0);
     vec3 worldRelBlock = vec3(meta.xyz - uCameraBlock) + localPos;
     vec3 relPos = worldRelBlock - uCameraFrac;
 
     gl_Position = uModelViewProj * vec4(relPos, 1.0);
+    if (aNormalFlags.w < -0.5) {
+        gl_Position.z -= 2.5e-5 * abs(gl_Position.w);
+    }
     vTexCoord = aTexCoord;
+    vRelPos = relPos;
 
     float blockLight = aLightNorm.x;
 #ifdef DYNAMIC_LIGHTS_VERTEX
     uint mask = uint(meta.w);
     if (mask != 0u && blockLight < 0.999) {
-        blockLight = max(blockLight, evalVolumeDynLight(mask, worldRelBlock, aNormalFlags.xyz, aNormalFlags.w));
+        if (uHasLightVolume != 0) {
+            blockLight = max(blockLight, evalVolumeDynLight(mask, worldRelBlock, aNormalFlags.xyz, aNormalFlags.w));
+        } else {
+            blockLight = max(blockLight, evalAnalyticalDynLights(mask, worldRelBlock));
+        }
     }
 #endif
 
@@ -187,10 +193,11 @@ void main() {
     if (uFogMode == 1) {
         float fogDist = length(relPos);
         float t = clamp(fogDist * uFogScale + uFogBias, 0.0, 1.0);
+        float s = smoothstep(0.0, 1.0, t);
         if (uFogDensity > 0.0 && abs(uFogDensity - 1.0) > 1e-4) {
-            fogFactor = t >= 1.0 ? 0.0 : pow(max(1e-6, 1.0 - smoothstep(0.0, 1.0, t)), uFogDensity);
+            fogFactor = t >= 1.0 ? 0.0 : pow(max(1e-6, 1.0 - s), uFogDensity);
         } else {
-            fogFactor = 1.0 - t;
+            fogFactor = 1.0 - s;
         }
     } else if (uFogMode == 2) {
         float fogDist = max(length(relPos.xz), abs(relPos.y));

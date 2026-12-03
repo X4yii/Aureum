@@ -2,8 +2,6 @@ package com.aureum.engine.backend.gl45;
 
 import com.aureum.AureumMod;
 import com.aureum.engine.EngineConstants;
-import org.lwjgl.opengl.GL40;
-import org.lwjgl.opengl.GL43;
 import org.lwjgl.system.MemoryUtil;
 
 public final class PersistentRingBuffer {
@@ -31,8 +29,8 @@ public final class PersistentRingBuffer {
         PersistentGlBuffer newCmd = new PersistentGlBuffer();
         PersistentGlBuffer newMeta = new PersistentGlBuffer();
         try {
-            newCmd.allocate(GL40.GL_DRAW_INDIRECT_BUFFER, cmdTotalBytes);
-            newMeta.allocate(GL43.GL_SHADER_STORAGE_BUFFER, metaTotalBytes);
+            newCmd.allocate(cmdTotalBytes);
+            newMeta.allocate(metaTotalBytes);
         } catch (RuntimeException e) {
             newCmd.destroy();
             newMeta.destroy();

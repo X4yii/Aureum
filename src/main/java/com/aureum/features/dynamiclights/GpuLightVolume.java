@@ -1,6 +1,7 @@
 package com.aureum.features.dynamiclights;
 
 import com.aureum.config.EngineConfig;
+import com.aureum.engine.backend.GLStateTracker;
 import com.aureum.engine.backend.gl45.GlShaderUtils;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.GlStateManager;
@@ -79,7 +80,15 @@ public final class GpuLightVolume {
             int camBlockZ,
             EngineConfig.DynamicLightMode mode
     ) {
-        if (!initialized || world == null || manager == null || mode == EngineConfig.DynamicLightMode.OFF) {
+        if (mode == EngineConfig.DynamicLightMode.OFF) {
+            if (opacityGrid.isValid()) {
+                invalidate();
+            }
+            lastLightCount = 0;
+            lastLightHash = 0L;
+            return;
+        }
+        if (!initialized || world == null || manager == null) {
             lastLightCount = 0;
             lastLightHash = 0L;
             return;
@@ -131,7 +140,7 @@ public final class GpuLightVolume {
 
         int readTex = lightTexA;
         int writeTex = lightTexB;
-        try (var ignored = com.aureum.engine.backend.GLStateTracker.pushComputeState()) {
+        try (var ignored = GLStateTracker.pushComputeState()) {
             try {
                 GL30.glBindBufferRange(
                         GL31.GL_UNIFORM_BUFFER,

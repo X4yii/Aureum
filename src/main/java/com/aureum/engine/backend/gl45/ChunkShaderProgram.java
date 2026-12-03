@@ -2,7 +2,6 @@ package com.aureum.engine.backend.gl45;
 
 import com.aureum.AureumMod;
 import com.aureum.config.EngineConfig;
-import com.aureum.config.HardwareDetector;
 import com.aureum.features.dynamiclights.GpuLightVolume;
 import com.aureum.features.dynamiclights.UniformLightBuffer;
 import org.lwjgl.opengl.GL11;
@@ -19,12 +18,42 @@ public final class ChunkShaderProgram {
     private ProgramVariant cutoutLitVariant;
     private ProgramVariant translucentLitVariant;
 
+    private boolean lastHasLightVolume = true;
+    private boolean skyFogEnabled = false;
+    private float skyR, skyG, skyB;
+    private float sunriseR, sunriseG, sunriseB, sunriseA;
+    private float sunDirX, sunDirY = 1.0f, sunDirZ;
+
+    public void setSkyFogState(
+            boolean enabled,
+            float skyR, float skyG, float skyB,
+            float sunriseR, float sunriseG, float sunriseB, float sunriseA,
+            float sunDirX, float sunDirY, float sunDirZ
+    ) {
+        this.skyFogEnabled = enabled;
+        this.skyR = skyR;
+        this.skyG = skyG;
+        this.skyB = skyB;
+        this.sunriseR = sunriseR;
+        this.sunriseG = sunriseG;
+        this.sunriseB = sunriseB;
+        this.sunriseA = sunriseA;
+        this.sunDirX = sunDirX;
+        this.sunDirY = sunDirY;
+        this.sunDirZ = sunDirZ;
+    }
+
     public void initialize() {
-        initialize(AureumMod.getConfig().dynamicLightMode);
+        initialize(AureumMod.getConfig().dynamicLightMode, lastHasLightVolume);
     }
 
     public void initialize(EngineConfig.DynamicLightMode lightMode) {
-        String baseVertSrc = prepareBaseVertexSource(GlShaderUtils.loadResource("/assets/aureum/shaders/chunk.vert"));
+        initialize(lightMode, lastHasLightVolume);
+    }
+
+    public void initialize(EngineConfig.DynamicLightMode lightMode, boolean hasLightVolume) {
+        this.lastHasLightVolume = hasLightVolume;
+        String baseVertSrc = GlShaderUtils.loadResource("/assets/aureum/shaders/chunk.vert");
         String baseFragSrc = GlShaderUtils.loadResource("/assets/aureum/shaders/chunk.frag");
 
         String packedVertSrc = GlShaderUtils.injectDefines(baseVertSrc, "#define PACK_FOG_IN_ALPHA");
@@ -38,9 +67,9 @@ public final class ChunkShaderProgram {
         ProgramVariant nextCutoutLit = null;
         ProgramVariant nextTranslucentLit = null;
         try {
-            nextSolidFast = linkVariant(packedVertSrc, solidFragSrc, false);
-            nextCutoutFast = linkVariant(packedVertSrc, cutoutFragSrc, true);
-            nextTranslucentFast = linkVariant(baseVertSrc, baseFragSrc, false);
+            nextSolidFast = linkVariant(packedVertSrc, solidFragSrc, false, hasLightVolume);
+            nextCutoutFast = linkVariant(packedVertSrc, cutoutFragSrc, true, hasLightVolume);
+            nextTranslucentFast = linkVariant(baseVertSrc, baseFragSrc, false, hasLightVolume);
 
             EngineConfig.DynamicLightMode effectiveMode = lightMode != null ? lightMode : EngineConfig.DynamicLightMode.FAST;
             if (effectiveMode == EngineConfig.DynamicLightMode.OFF) {
@@ -50,9 +79,9 @@ public final class ChunkShaderProgram {
             } else {
                 String packedLitVertSrc = GlShaderUtils.injectDefines(baseVertSrc, "#define PACK_FOG_IN_ALPHA\n#define DYNAMIC_LIGHTS_VERTEX");
                 String translucentLitVertSrc = GlShaderUtils.injectDefines(baseVertSrc, "#define DYNAMIC_LIGHTS_VERTEX");
-                nextSolidLit = linkVariant(packedLitVertSrc, solidFragSrc, false);
-                nextCutoutLit = linkVariant(packedLitVertSrc, cutoutFragSrc, true);
-                nextTranslucentLit = linkVariant(translucentLitVertSrc, baseFragSrc, false);
+                nextSolidLit = linkVariant(packedLitVertSrc, solidFragSrc, false, hasLightVolume);
+                nextCutoutLit = linkVariant(packedLitVertSrc, cutoutFragSrc, true, hasLightVolume);
+                nextTranslucentLit = linkVariant(translucentLitVertSrc, baseFragSrc, false, hasLightVolume);
             }
         } catch (RuntimeException e) {
             deleteVariants(nextSolidFast, nextCutoutFast, nextTranslucentFast, nextSolidLit, nextCutoutLit, nextTranslucentLit);
@@ -100,22 +129,6 @@ public final class ChunkShaderProgram {
         if (translucentFast != null) {
             GL20.glDeleteProgram(translucentFast.programId);
         }
-    }
-
-    private static String prepareBaseVertexSource(String rawSrc) {
-        HardwareDetector.HardwareReport hw = AureumMod.getHardwareReport();
-        boolean useCore46 = hw != null && (hw.glMajor() > 4 || (hw.glMajor() == 4 && hw.glMinor() >= 6))
-                && !hw.hasArbDrawParametersExtension();
-        if (useCore46) {
-            return rawSrc
-                    .replace("#version 430 compatibility", "#version 460 compatibility")
-                    .replace("#extension GL_ARB_shader_draw_parameters : enable", "")
-                    .replace("gl_BaseInstanceARB", "gl_BaseInstance");
-        }
-        return rawSrc.replace(
-                "#extension GL_ARB_shader_draw_parameters : enable",
-                "#extension GL_ARB_shader_draw_parameters : require"
-        );
     }
 
     public void bind(
@@ -199,6 +212,36 @@ public final class ChunkShaderProgram {
             variant.lastFogEnd = fogEnd;
             variant.lastFogDensity = fogDensity;
         }
+        int skyEnabledInt = skyFogEnabled ? 1 : 0;
+        if (variant.uSkyFogEnabled >= 0 && (variant.lastSkyFogEnabled != skyEnabledInt
+                || (skyFogEnabled && (variant.lastSkyR != skyR || variant.lastSkyG != skyG || variant.lastSkyB != skyB
+                || variant.lastSunriseR != sunriseR || variant.lastSunriseG != sunriseG
+                || variant.lastSunriseB != sunriseB || variant.lastSunriseA != sunriseA
+                || variant.lastSunDirX != sunDirX || variant.lastSunDirY != sunDirY || variant.lastSunDirZ != sunDirZ)))) {
+            GL20.glUniform1i(variant.uSkyFogEnabled, skyEnabledInt);
+            if (skyFogEnabled) {
+                if (variant.uSkyColor >= 0) {
+                    GL20.glUniform3f(variant.uSkyColor, skyR, skyG, skyB);
+                }
+                if (variant.uSunriseColor >= 0) {
+                    GL20.glUniform4f(variant.uSunriseColor, sunriseR, sunriseG, sunriseB, sunriseA);
+                }
+                if (variant.uSunDir >= 0) {
+                    GL20.glUniform3f(variant.uSunDir, sunDirX, sunDirY, sunDirZ);
+                }
+                variant.lastSkyR = skyR;
+                variant.lastSkyG = skyG;
+                variant.lastSkyB = skyB;
+                variant.lastSunriseR = sunriseR;
+                variant.lastSunriseG = sunriseG;
+                variant.lastSunriseB = sunriseB;
+                variant.lastSunriseA = sunriseA;
+                variant.lastSunDirX = sunDirX;
+                variant.lastSunDirY = sunDirY;
+                variant.lastSunDirZ = sunDirZ;
+            }
+            variant.lastSkyFogEnabled = skyEnabledInt;
+        }
     }
 
     public void destroy() {
@@ -211,13 +254,14 @@ public final class ChunkShaderProgram {
         translucentFastVariant = null;
     }
 
-    private static ProgramVariant linkVariant(String vertSrc, String fragSrc, boolean hasCutoff) {
+    private static ProgramVariant linkVariant(String vertSrc, String fragSrc, boolean hasCutoff, boolean hasLightVolume) {
         int programId = GlShaderUtils.linkProgram(vertSrc, fragSrc);
 
         int uBlockAtlas = GL20.glGetUniformLocation(programId, "uBlockAtlas");
         int uLightmap = GL20.glGetUniformLocation(programId, "uLightmap");
         int uDynLightGrid = GL20.glGetUniformLocation(programId, "uDynLightGrid");
         int uOpacityGrid = GL20.glGetUniformLocation(programId, "uOpacityGrid");
+        int uHasLightVolume = GL20.glGetUniformLocation(programId, "uHasLightVolume");
         int uboIdx = GL31.glGetUniformBlockIndex(programId, "DynamicLightsUBO");
         if (uboIdx != GL31.GL_INVALID_INDEX) {
             GL31.glUniformBlockBinding(programId, uboIdx, UniformLightBuffer.UBO_BINDING);
@@ -237,6 +281,9 @@ public final class ChunkShaderProgram {
             if (uOpacityGrid >= 0) {
                 GL20.glUniform1i(uOpacityGrid, GpuLightVolume.OPACITY_TEX_UNIT);
             }
+            if (uHasLightVolume >= 0) {
+                GL20.glUniform1i(uHasLightVolume, hasLightVolume ? 1 : 0);
+            }
         } finally {
             GL20.glUseProgram(prevProgram);
         }
@@ -254,7 +301,11 @@ public final class ChunkShaderProgram {
                 GL20.glGetUniformLocation(programId, "uFogColor"),
                 GL20.glGetUniformLocation(programId, "uFogScale"),
                 GL20.glGetUniformLocation(programId, "uFogBias"),
-                GL20.glGetUniformLocation(programId, "uFogDensity")
+                GL20.glGetUniformLocation(programId, "uFogDensity"),
+                GL20.glGetUniformLocation(programId, "uSkyFogEnabled"),
+                GL20.glGetUniformLocation(programId, "uSkyColor"),
+                GL20.glGetUniformLocation(programId, "uSunriseColor"),
+                GL20.glGetUniformLocation(programId, "uSunDir")
         );
     }
 
@@ -272,6 +323,10 @@ public final class ChunkShaderProgram {
         final int uFogScale;
         final int uFogBias;
         final int uFogDensity;
+        final int uSkyFogEnabled;
+        final int uSkyColor;
+        final int uSunriseColor;
+        final int uSunDir;
 
         long lastCameraFrame = -1L;
         final float[] lastMvp = new float[16];
@@ -281,6 +336,10 @@ public final class ChunkShaderProgram {
         int lastFogMode = -1;
         float lastFogR = Float.NaN, lastFogG = Float.NaN, lastFogB = Float.NaN;
         float lastFogStart = Float.NaN, lastFogEnd = Float.NaN, lastFogDensity = Float.NaN;
+        int lastSkyFogEnabled = -1;
+        float lastSkyR = Float.NaN, lastSkyG = Float.NaN, lastSkyB = Float.NaN;
+        float lastSunriseR = Float.NaN, lastSunriseG = Float.NaN, lastSunriseB = Float.NaN, lastSunriseA = Float.NaN;
+        float lastSunDirX = Float.NaN, lastSunDirY = Float.NaN, lastSunDirZ = Float.NaN;
 
         ProgramVariant(
                 int programId,
@@ -295,7 +354,11 @@ public final class ChunkShaderProgram {
                 int uFogColor,
                 int uFogScale,
                 int uFogBias,
-                int uFogDensity
+                int uFogDensity,
+                int uSkyFogEnabled,
+                int uSkyColor,
+                int uSunriseColor,
+                int uSunDir
         ) {
             this.programId = programId;
             this.hasCutoff = hasCutoff;
@@ -310,6 +373,10 @@ public final class ChunkShaderProgram {
             this.uFogScale = uFogScale;
             this.uFogBias = uFogBias;
             this.uFogDensity = uFogDensity;
+            this.uSkyFogEnabled = uSkyFogEnabled;
+            this.uSkyColor = uSkyColor;
+            this.uSunriseColor = uSunriseColor;
+            this.uSunDir = uSunDir;
         }
     }
 }

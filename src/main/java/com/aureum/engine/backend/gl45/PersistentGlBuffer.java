@@ -26,50 +26,65 @@ public final class PersistentGlBuffer {
     private long mappedAddress;
     private long capacityBytes;
     private boolean useDsa;
+    private boolean persistentMode;
 
-    public void allocate(int glTarget, long totalBytes) {
+    public void allocate(long totalBytes) {
         if (totalBytes <= 0L || totalBytes > Integer.MAX_VALUE) {
             throw new IllegalArgumentException("Invalid persistent buffer size: " + totalBytes);
         }
         destroy();
         GLCapabilities caps = GL.getCapabilities();
         this.useDsa = caps != null && (caps.OpenGL45 || caps.GL_ARB_direct_state_access);
+        boolean supportsStorage = caps != null && (caps.OpenGL44 || caps.GL_ARB_buffer_storage);
         int id = GL15.glGenBuffers();
         if (id == 0) {
             throw new IllegalStateException("glGenBuffers returned 0");
         }
+        int prevCopyWrite = GL11.glGetInteger(GL42.GL_COPY_WRITE_BUFFER_BINDING);
         GL15.glBindBuffer(SAFE_BIND_TARGET, id);
         try {
             if (DEBUG_GL_ERRORS) {
                 while (GL11.glGetError() != GL11.GL_NO_ERROR) {
                 }
             }
-            GL44.glBufferStorage(SAFE_BIND_TARGET, totalBytes, STORAGE_FLAGS);
-            if (DEBUG_GL_ERRORS) {
-                int err = GL11.glGetError();
-                if (err != GL11.GL_NO_ERROR) {
-                    throw new IllegalStateException("glBufferStorage failed with GL error 0x"
-                            + Integer.toHexString(err) + " (" + totalBytes + " bytes)");
+            if (supportsStorage) {
+                GL44.glBufferStorage(SAFE_BIND_TARGET, totalBytes, STORAGE_FLAGS);
+                if (DEBUG_GL_ERRORS) {
+                    int err = GL11.glGetError();
+                    if (err != GL11.GL_NO_ERROR) {
+                        throw new IllegalStateException("glBufferStorage failed with GL error 0x"
+                                + Integer.toHexString(err) + " (" + totalBytes + " bytes)");
+                    }
                 }
+                ByteBuffer buf = GL30.glMapBufferRange(SAFE_BIND_TARGET, 0L, totalBytes, MAP_FLAGS);
+                if (buf == null) {
+                    throw new IllegalStateException("glMapBufferRange returned null (" + totalBytes + " bytes)");
+                }
+                this.bufferId = id;
+                this.mapped = buf.order(ByteOrder.nativeOrder());
+                this.mappedAddress = MemoryUtil.memAddress(this.mapped);
+                this.capacityBytes = totalBytes;
+                this.persistentMode = true;
+            } else {
+                GL15.glBufferData(SAFE_BIND_TARGET, totalBytes, GL15.GL_STREAM_DRAW);
+                ByteBuffer shadow = MemoryUtil.memAlloc((int) totalBytes).order(ByteOrder.nativeOrder());
+                this.bufferId = id;
+                this.mapped = shadow;
+                this.mappedAddress = MemoryUtil.memAddress(shadow);
+                this.capacityBytes = totalBytes;
+                this.persistentMode = false;
             }
-            ByteBuffer buf = GL30.glMapBufferRange(SAFE_BIND_TARGET, 0L, totalBytes, MAP_FLAGS);
-            if (buf == null) {
-                throw new IllegalStateException("glMapBufferRange returned null (" + totalBytes + " bytes)");
-            }
-            this.bufferId = id;
-            this.mapped = buf.order(ByteOrder.nativeOrder());
-            this.mappedAddress = MemoryUtil.memAddress(this.mapped);
-            this.capacityBytes = totalBytes;
         } catch (RuntimeException e) {
-            GL15.glBindBuffer(SAFE_BIND_TARGET, 0);
+            GL15.glBindBuffer(SAFE_BIND_TARGET, prevCopyWrite);
             GL15.glDeleteBuffers(id);
             this.bufferId = 0;
             this.mapped = null;
             this.mappedAddress = 0L;
             this.capacityBytes = 0L;
+            this.persistentMode = false;
             throw e;
         } finally {
-            GL15.glBindBuffer(SAFE_BIND_TARGET, 0);
+            GL15.glBindBuffer(SAFE_BIND_TARGET, prevCopyWrite);
         }
     }
 
@@ -77,14 +92,29 @@ public final class PersistentGlBuffer {
         if (bufferId == 0 || byteLength <= 0L || byteOffset < 0L || byteOffset + byteLength > capacityBytes) {
             return;
         }
-        if (useDsa) {
-            GL45.glFlushMappedNamedBufferRange(bufferId, byteOffset, byteLength);
+        if (persistentMode) {
+            if (useDsa) {
+                GL45.glFlushMappedNamedBufferRange(bufferId, byteOffset, byteLength);
+            } else {
+                int prevCopyWrite = GL11.glGetInteger(GL42.GL_COPY_WRITE_BUFFER_BINDING);
+                GL15.glBindBuffer(SAFE_BIND_TARGET, bufferId);
+                try {
+                    GL30.glFlushMappedBufferRange(SAFE_BIND_TARGET, byteOffset, byteLength);
+                } finally {
+                    GL15.glBindBuffer(SAFE_BIND_TARGET, prevCopyWrite);
+                }
+            }
         } else {
-            GL15.glBindBuffer(SAFE_BIND_TARGET, bufferId);
-            try {
-                GL30.glFlushMappedBufferRange(SAFE_BIND_TARGET, byteOffset, byteLength);
-            } finally {
-                GL15.glBindBuffer(SAFE_BIND_TARGET, 0);
+            if (useDsa) {
+                GL45.nglNamedBufferSubData(bufferId, byteOffset, byteLength, mappedAddress + byteOffset);
+            } else {
+                int prevCopyWrite = GL11.glGetInteger(GL42.GL_COPY_WRITE_BUFFER_BINDING);
+                GL15.glBindBuffer(SAFE_BIND_TARGET, bufferId);
+                try {
+                    GL15.nglBufferSubData(SAFE_BIND_TARGET, byteOffset, byteLength, mappedAddress + byteOffset);
+                } finally {
+                    GL15.glBindBuffer(SAFE_BIND_TARGET, prevCopyWrite);
+                }
             }
         }
     }
@@ -109,15 +139,23 @@ public final class PersistentGlBuffer {
         return bufferId != 0 && mappedAddress != 0L;
     }
 
+    public boolean isPersistentMode() {
+        return persistentMode;
+    }
+
     public void destroy() {
         if (bufferId != 0) {
             if (mapped != null) {
-                int prevCopyWrite = GL11.glGetInteger(GL42.GL_COPY_WRITE_BUFFER_BINDING);
-                GL15.glBindBuffer(SAFE_BIND_TARGET, bufferId);
-                try {
-                    GL15.glUnmapBuffer(SAFE_BIND_TARGET);
-                } finally {
-                    GL15.glBindBuffer(SAFE_BIND_TARGET, prevCopyWrite);
+                if (persistentMode) {
+                    int prevCopyWrite = GL11.glGetInteger(GL42.GL_COPY_WRITE_BUFFER_BINDING);
+                    GL15.glBindBuffer(SAFE_BIND_TARGET, bufferId);
+                    try {
+                        GL15.glUnmapBuffer(SAFE_BIND_TARGET);
+                    } finally {
+                        GL15.glBindBuffer(SAFE_BIND_TARGET, prevCopyWrite);
+                    }
+                } else {
+                    MemoryUtil.memFree(mapped);
                 }
             }
             GL15.glDeleteBuffers(bufferId);
@@ -126,5 +164,6 @@ public final class PersistentGlBuffer {
         mapped = null;
         mappedAddress = 0L;
         capacityBytes = 0L;
+        persistentMode = false;
     }
 }

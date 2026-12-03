@@ -48,7 +48,7 @@ public final class FrustumCuller {
             float py = b >= 0.0f ? maxY : minY;
             float pz = c >= 0.0f ? maxZ : minZ;
 
-            if (a * px + b * py + c * pz + d < 0.0f) {
+            if (!(a * px + b * py + c * pz + d >= 0.0f)) {
                 return false;
             }
         }
@@ -67,14 +67,14 @@ public final class FrustumCuller {
             float px = a >= 0.0f ? maxX : minX;
             float py = b >= 0.0f ? maxY : minY;
             float pz = c >= 0.0f ? maxZ : minZ;
-            if (a * px + b * py + c * pz + d < 0.0f) {
+            if (!(a * px + b * py + c * pz + d >= 0.0f)) {
                 return OUTSIDE;
             }
 
             float nx = a >= 0.0f ? minX : maxX;
             float ny = b >= 0.0f ? minY : maxY;
             float nz = c >= 0.0f ? minZ : maxZ;
-            if (a * nx + b * ny + c * nz + d < 0.0f) {
+            if (!(a * nx + b * ny + c * nz + d >= 0.0f)) {
                 result = INTERSECT;
             }
         }

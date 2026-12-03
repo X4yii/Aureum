@@ -9,14 +9,17 @@ import com.aureum.engine.meshing.TranslucentIndexSorter;
 import com.aureum.engine.meshing.VertexFormat20B;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
+import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
+import org.lwjgl.opengl.GL33;
 import org.lwjgl.opengl.GL42;
 import org.lwjgl.opengl.GL44;
 import org.lwjgl.opengl.GL45;
+import org.lwjgl.opengl.GLCapabilities;
 
 public final class RenderRegion {
     public static final int REGION_SIZE_X = EngineConstants.REGION_SIZE_X;
@@ -35,7 +38,10 @@ public final class RenderRegion {
     private final SharedIndexBuffer sharedIbo;
     private final boolean useDsa;
     private int vaoId;
+    private int translucentVaoId;
     private int vboId;
+    private int metaBufferId;
+    private int translucentIboId;
     private final RegionVramAllocator allocator;
     private final Long2ObjectOpenHashMap<SectionSlot> sections = new Long2ObjectOpenHashMap<>(64);
 
@@ -47,22 +53,44 @@ public final class RenderRegion {
     float sortDistSq = 0.0f;
     long lastUsedFrame = 0L;
 
-    public static RenderRegion create(int regionX, int regionY, int regionZ, SharedIndexBuffer sharedIbo, boolean useDsa) {
+    public static RenderRegion create(
+            int regionX, int regionY, int regionZ,
+            SharedIndexBuffer sharedIbo,
+            int metaBufferId,
+            int translucentIboId,
+            boolean useDsa
+    ) {
         int vao = GL30.glGenVertexArrays();
         if (vao == 0) {
+            return null;
+        }
+        int translucentVao = GL30.glGenVertexArrays();
+        if (translucentVao == 0) {
+            GL30.glDeleteVertexArrays(vao);
             return null;
         }
         int vbo = createStorageBuffer(useDsa, (long) DEFAULT_CAPACITY_VERTICES * VertexFormat20B.STRIDE);
         if (vbo == 0) {
             GL30.glDeleteVertexArrays(vao);
+            GL30.glDeleteVertexArrays(translucentVao);
             return null;
         }
-        RenderRegion region = new RenderRegion(regionX, regionY, regionZ, sharedIbo, useDsa, vao, vbo);
-        region.configureVao(vbo);
+        RenderRegion region = new RenderRegion(
+                regionX, regionY, regionZ, sharedIbo, useDsa, vao, translucentVao, vbo, metaBufferId, translucentIboId);
+        region.configureAllVaos(vbo);
         return region;
     }
 
-    private RenderRegion(int regionX, int regionY, int regionZ, SharedIndexBuffer sharedIbo, boolean useDsa, int vaoId, int vboId) {
+    private RenderRegion(
+            int regionX, int regionY, int regionZ,
+            SharedIndexBuffer sharedIbo,
+            boolean useDsa,
+            int vaoId,
+            int translucentVaoId,
+            int vboId,
+            int metaBufferId,
+            int translucentIboId
+    ) {
         this.regionX = regionX;
         this.regionY = regionY;
         this.regionZ = regionZ;
@@ -70,7 +98,10 @@ public final class RenderRegion {
         this.useDsa = useDsa;
         this.allocator = new RegionVramAllocator(DEFAULT_CAPACITY_VERTICES);
         this.vaoId = vaoId;
+        this.translucentVaoId = translucentVaoId;
         this.vboId = vboId;
+        this.metaBufferId = metaBufferId;
+        this.translucentIboId = translucentIboId;
     }
 
     private static int createStorageBuffer(boolean useDsa, long byteSize) {
@@ -78,15 +109,21 @@ public final class RenderRegion {
             while (GL11.glGetError() != GL11.GL_NO_ERROR) {
             }
         }
+        GLCapabilities caps = GL.getCapabilities();
+        boolean supportsStorage = caps != null && (caps.OpenGL44 || caps.GL_ARB_buffer_storage);
         int id;
-        if (useDsa) {
+        if (useDsa && supportsStorage) {
             id = GL45.glCreateBuffers();
             GL45.glNamedBufferStorage(id, byteSize, GL44.GL_DYNAMIC_STORAGE_BIT);
         } else {
             id = GL15.glGenBuffers();
             GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, id);
             try {
-                GL44.glBufferStorage(GL31.GL_COPY_WRITE_BUFFER, byteSize, GL44.GL_DYNAMIC_STORAGE_BIT);
+                if (supportsStorage) {
+                    GL44.glBufferStorage(GL31.GL_COPY_WRITE_BUFFER, byteSize, GL44.GL_DYNAMIC_STORAGE_BIT);
+                } else {
+                    GL15.glBufferData(GL31.GL_COPY_WRITE_BUFFER, byteSize, GL15.GL_DYNAMIC_DRAW);
+                }
             } finally {
                 GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, 0);
             }
@@ -104,11 +141,16 @@ public final class RenderRegion {
         return id;
     }
 
-    private void configureVao(int targetVbo) {
-        GL30.glBindVertexArray(vaoId);
+    private void configureAllVaos(int targetVbo) {
+        configureVao(vaoId, targetVbo, sharedIbo.getIboId(), metaBufferId);
+        configureVao(translucentVaoId, targetVbo, translucentIboId, metaBufferId);
+    }
+
+    private void configureVao(int targetVao, int targetVbo, int targetIbo, int targetMetaBuffer) {
+        GL30.glBindVertexArray(targetVao);
         try {
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, targetVbo);
-            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, sharedIbo.getIboId());
+            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, targetIbo);
 
             GL20.glEnableVertexAttribArray(0);
             GL20.glVertexAttribPointer(0, 3, GL11.GL_UNSIGNED_SHORT, false, VertexFormat20B.STRIDE, VertexFormat20B.OFFSET_POS);
@@ -124,9 +166,30 @@ public final class RenderRegion {
 
             GL20.glEnableVertexAttribArray(4);
             GL20.glVertexAttribPointer(4, 4, GL11.GL_BYTE, true, VertexFormat20B.STRIDE, VertexFormat20B.OFFSET_NORMAL_FLAGS);
+
+            if (targetMetaBuffer != 0) {
+                GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, targetMetaBuffer);
+                GL20.glEnableVertexAttribArray(5);
+                GL30.glVertexAttribIPointer(5, 4, GL11.GL_INT, 16, 0L);
+                GL33.glVertexAttribDivisor(5, 1);
+            }
         } finally {
             GL30.glBindVertexArray(0);
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
+        }
+    }
+
+    public void rebindMetaBuffer(int newMetaBufferId) {
+        this.metaBufferId = newMetaBufferId;
+        if (vboId != 0) {
+            configureAllVaos(vboId);
+        }
+    }
+
+    public void rebindTranslucentIbo(int newTranslucentIboId) {
+        this.translucentIboId = newTranslucentIboId;
+        if (vboId != 0 && translucentVaoId != 0) {
+            configureVao(translucentVaoId, vboId, newTranslucentIboId, metaBufferId);
         }
     }
 
@@ -167,7 +230,7 @@ public final class RenderRegion {
 
         int oldVbo = vboId;
         vboId = newVbo;
-        configureVao(vboId);
+        configureAllVaos(vboId);
         GL15.glDeleteBuffers(oldVbo);
         allocator.grow(newCapacity);
         return true;
@@ -350,6 +413,10 @@ public final class RenderRegion {
         return vaoId;
     }
 
+    public int getTranslucentVaoId() {
+        return translucentVaoId;
+    }
+
     public int getActiveSectionCount() {
         return sections.size();
     }
@@ -375,6 +442,10 @@ public final class RenderRegion {
         if (vaoId != 0) {
             GL30.glDeleteVertexArrays(vaoId);
             vaoId = 0;
+        }
+        if (translucentVaoId != 0) {
+            GL30.glDeleteVertexArrays(translucentVaoId);
+            translucentVaoId = 0;
         }
         if (vboId != 0) {
             GL15.glDeleteBuffers(vboId);

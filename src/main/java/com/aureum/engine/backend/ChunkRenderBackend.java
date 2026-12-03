@@ -39,6 +39,9 @@ public interface ChunkRenderBackend {
     default void markDynamicLightBlockDirty(WorldClient world, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
     }
 
+    default void markDynamicLightChunkLoaded(WorldClient world, int chunkX, int chunkZ) {
+    }
+
     default OpacityVolumeGrid getOpacityVolumeGrid() {
         return null;
     }
@@ -65,6 +68,14 @@ public interface ChunkRenderBackend {
     void setFrameMvp(float[] mvp);
 
     void setFogState(int fogMode, float fogR, float fogG, float fogB, float fogStart, float fogEnd, float fogDensity);
+
+    default void setSkyFogState(
+            boolean enabled,
+            float skyR, float skyG, float skyB,
+            float sunriseR, float sunriseG, float sunriseB, float sunriseA,
+            float sunDirX, float sunDirY, float sunDirZ
+    ) {
+    }
 
     boolean hasVisiblePass(RenderPassType pass);
 

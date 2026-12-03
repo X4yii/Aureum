@@ -1,11 +1,15 @@
 package com.aureum.features.dynamiclights;
 
+import com.aureum.debug.ChunkLoadMetrics;
+import com.aureum.engine.backend.GLStateTracker;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.multiplayer.WorldClient;
+import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.chunk.Chunk;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
+import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL42;
 import org.lwjgl.system.MemoryUtil;
@@ -36,14 +40,18 @@ public final class OpacityVolumeGrid {
     private boolean valid = false;
     private boolean gpuDirty = true;
 
+    private boolean hasPendingDirtyBox = false;
+    private int dirtyWorldMinX, dirtyWorldMinY, dirtyWorldMinZ;
+    private int dirtyWorldMaxX, dirtyWorldMaxY, dirtyWorldMaxZ;
+
     public void initializeGl() {
         if (textureId != 0) {
             return;
         }
         uploadBuffer = MemoryUtil.memAlloc(VOXEL_COUNT);
         textureId = GL11.glGenTextures();
-        net.minecraft.client.renderer.GlStateManager.setActiveTexture(org.lwjgl.opengl.GL13.GL_TEXTURE0);
-        org.lwjgl.opengl.GL13.glActiveTexture(org.lwjgl.opengl.GL13.GL_TEXTURE0);
+        GlStateManager.setActiveTexture(GL13.GL_TEXTURE0);
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, textureId);
         GL42.glTexStorage3D(GL12.GL_TEXTURE_3D, 1, GL30.GL_R8UI, SIZE_X, SIZE_Y, SIZE_Z);
         GL11.glTexParameteri(GL12.GL_TEXTURE_3D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
@@ -54,6 +62,7 @@ public final class OpacityVolumeGrid {
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
         valid = false;
         gpuDirty = true;
+        hasPendingDirtyBox = false;
     }
 
     public boolean updateForCamera(WorldClient world, int camBlockX, int camBlockY, int camBlockZ) {
@@ -64,6 +73,7 @@ public final class OpacityVolumeGrid {
         int targetOy = camBlockY - HALF_Y;
         int targetOz = camBlockZ - HALF_Z;
 
+        boolean rebuiltAll = false;
         if (!valid) {
             originX = targetOx;
             originY = targetOy;
@@ -71,6 +81,8 @@ public final class OpacityVolumeGrid {
             rebuildBox(world, 0, 0, 0, SIZE_X, SIZE_Y, SIZE_Z);
             valid = true;
             gpuDirty = true;
+            hasPendingDirtyBox = false;
+            rebuiltAll = true;
         } else {
             int dx = targetOx - originX;
             int dy = targetOy - originY;
@@ -83,6 +95,8 @@ public final class OpacityVolumeGrid {
                     originY = targetOy;
                     originZ = targetOz;
                     rebuildBox(world, 0, 0, 0, SIZE_X, SIZE_Y, SIZE_Z);
+                    hasPendingDirtyBox = false;
+                    rebuiltAll = true;
                 } else {
                     shiftOverlap(dx, dy, dz);
                     originX = targetOx;
@@ -94,13 +108,17 @@ public final class OpacityVolumeGrid {
             }
         }
 
+        if (!rebuiltAll && hasPendingDirtyBox) {
+            flushPendingDirtyBox(world);
+        }
+
         if (gpuDirty && textureId != 0 && uploadBuffer != null) {
             uploadBuffer.clear();
             uploadBuffer.put(opacity, 0, VOXEL_COUNT);
             uploadBuffer.flip();
-            try (var ignored = com.aureum.engine.backend.GLStateTracker.pushPixelUnpackState()) {
-                net.minecraft.client.renderer.GlStateManager.setActiveTexture(org.lwjgl.opengl.GL13.GL_TEXTURE0);
-                org.lwjgl.opengl.GL13.glActiveTexture(org.lwjgl.opengl.GL13.GL_TEXTURE0);
+            try (var ignored = GLStateTracker.pushPixelUnpackState()) {
+                GlStateManager.setActiveTexture(GL13.GL_TEXTURE0);
+                GL13.glActiveTexture(GL13.GL_TEXTURE0);
                 GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1);
                 GL11.glBindTexture(GL12.GL_TEXTURE_3D, textureId);
                 GL12.glTexSubImage3D(
@@ -116,6 +134,31 @@ public final class OpacityVolumeGrid {
         return false;
     }
 
+    public boolean flushPendingDirtyBox(WorldClient world) {
+        if (!hasPendingDirtyBox || !valid || world == null) {
+            hasPendingDirtyBox = false;
+            return false;
+        }
+        hasPendingDirtyBox = false;
+        int lx0 = Math.max(0, dirtyWorldMinX - originX);
+        int ly0 = Math.max(0, dirtyWorldMinY - originY);
+        int lz0 = Math.max(0, dirtyWorldMinZ - originZ);
+        int lx1 = Math.min(SIZE_X, dirtyWorldMaxX - originX + 1);
+        int ly1 = Math.min(SIZE_Y, dirtyWorldMaxY - originY + 1);
+        int lz1 = Math.min(SIZE_Z, dirtyWorldMaxZ - originZ + 1);
+        if (lx0 < lx1 && ly0 < ly1 && lz0 < lz1) {
+            rebuildBox(world, lx0, ly0, lz0, lx1, ly1, lz1);
+            gpuDirty = true;
+            ChunkLoadMetrics.getInstance().recordOpacityRebuild();
+            return true;
+        }
+        return false;
+    }
+
+    public boolean hasPendingDirtyBox() {
+        return hasPendingDirtyBox;
+    }
+
     public void markChunkLoaded(WorldClient world, int chunkX, int chunkZ) {
         int minX = chunkX << 4;
         int minZ = chunkZ << 4;
@@ -123,18 +166,36 @@ public final class OpacityVolumeGrid {
     }
 
     public void markBlockRangeDirty(WorldClient world, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
-        if (!valid || world == null) {
+        if (!valid || minX > maxX || minY > maxY || minZ > maxZ) {
             return;
         }
-        int lx0 = Math.max(0, minX - originX);
-        int ly0 = Math.max(0, minY - originY);
-        int lz0 = Math.max(0, minZ - originZ);
-        int lx1 = Math.min(SIZE_X, maxX - originX + 1);
-        int ly1 = Math.min(SIZE_Y, maxY - originY + 1);
-        int lz1 = Math.min(SIZE_Z, maxZ - originZ + 1);
-        if (lx0 < lx1 && ly0 < ly1 && lz0 < lz1) {
-            rebuildBox(world, lx0, ly0, lz0, lx1, ly1, lz1);
-            gpuDirty = true;
+        long volMaxX = (long) originX + SIZE_X - 1L;
+        long volMaxY = (long) originY + SIZE_Y - 1L;
+        long volMaxZ = (long) originZ + SIZE_Z - 1L;
+        if (maxX < originX || minX > volMaxX || maxY < originY || minY > volMaxY || maxZ < originZ || minZ > volMaxZ) {
+            return;
+        }
+        int clampedMinX = Math.max(originX, minX);
+        int clampedMinY = Math.max(originY, minY);
+        int clampedMinZ = Math.max(originZ, minZ);
+        int clampedMaxX = (int) Math.min(volMaxX, maxX);
+        int clampedMaxY = (int) Math.min(volMaxY, maxY);
+        int clampedMaxZ = (int) Math.min(volMaxZ, maxZ);
+        if (!hasPendingDirtyBox) {
+            dirtyWorldMinX = clampedMinX;
+            dirtyWorldMinY = clampedMinY;
+            dirtyWorldMinZ = clampedMinZ;
+            dirtyWorldMaxX = clampedMaxX;
+            dirtyWorldMaxY = clampedMaxY;
+            dirtyWorldMaxZ = clampedMaxZ;
+            hasPendingDirtyBox = true;
+        } else {
+            if (clampedMinX < dirtyWorldMinX) dirtyWorldMinX = clampedMinX;
+            if (clampedMinY < dirtyWorldMinY) dirtyWorldMinY = clampedMinY;
+            if (clampedMinZ < dirtyWorldMinZ) dirtyWorldMinZ = clampedMinZ;
+            if (clampedMaxX > dirtyWorldMaxX) dirtyWorldMaxX = clampedMaxX;
+            if (clampedMaxY > dirtyWorldMaxY) dirtyWorldMaxY = clampedMaxY;
+            if (clampedMaxZ > dirtyWorldMaxZ) dirtyWorldMaxZ = clampedMaxZ;
         }
     }
 
@@ -148,13 +209,13 @@ public final class OpacityVolumeGrid {
         if (!valid) {
             return 0;
         }
-        int lx = wx - originX;
-        int ly = wy - originY;
-        int lz = wz - originZ;
-        if (lx < 0 || lx >= SIZE_X || ly < 0 || ly >= SIZE_Y || lz < 0 || lz >= SIZE_Z) {
+        long lx = (long) wx - (long) originX;
+        long ly = (long) wy - (long) originY;
+        long lz = (long) wz - (long) originZ;
+        if (lx < 0L || lx >= SIZE_X || ly < 0L || ly >= SIZE_Y || lz < 0L || lz >= SIZE_Z) {
             return 0;
         }
-        return opacity[index(lx, ly, lz)] & 0xFF;
+        return opacity[index((int) lx, (int) ly, (int) lz)] & 0xFF;
     }
 
     public void setValidBoundsForTest(int ox, int oy, int oz) {
@@ -162,6 +223,7 @@ public final class OpacityVolumeGrid {
         this.originY = oy;
         this.originZ = oz;
         this.valid = true;
+        this.hasPendingDirtyBox = false;
     }
 
     public int computeRayOpacityAttenuation(double x0, double y0, double z0, double x1, double y1, double z1) {
@@ -353,6 +415,7 @@ public final class OpacityVolumeGrid {
     public void invalidate() {
         valid = false;
         gpuDirty = true;
+        hasPendingDirtyBox = false;
     }
 
     public void destroy() {
@@ -366,5 +429,6 @@ public final class OpacityVolumeGrid {
         }
         valid = false;
         gpuDirty = true;
+        hasPendingDirtyBox = false;
     }
 }

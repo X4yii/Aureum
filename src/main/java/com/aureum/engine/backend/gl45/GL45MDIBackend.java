@@ -48,6 +48,7 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     private float fogR = 0.7f, fogG = 0.8f, fogB = 1.0f, fogStart = 0.0f, fogEnd = 0.0f, fogDensity = 0.0f;
     private int staleSectionsDiscarded = 0;
     private boolean initialized = false;
+    private boolean lightVolumeAvailable = false;
     private int vramBudgetMb = 1536;
 
     public GL45MDIBackend() {
@@ -91,8 +92,12 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
             translucentRingBuffer.initialize();
             stagingBuffer.initialize(useDsa, stagingSlotBytes);
             lightUbo.initialize();
-            lightVolume.initialize();
-            shader.initialize();
+            com.aureum.config.HardwareDetector.HardwareReport hw = AureumMod.getHardwareReport();
+            lightVolumeAvailable = hw == null || hw.supportsComputeShader();
+            if (lightVolumeAvailable) {
+                lightVolume.initialize();
+            }
+            shader.initialize(AureumMod.getConfig().dynamicLightMode, lightVolumeAvailable);
             GL30.glBindVertexArray(0);
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
             GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0);
@@ -118,8 +123,12 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     @Override
     public void reloadShaders() {
         if (initialized) {
+            EngineConfig.DynamicLightMode mode = AureumMod.getConfig().dynamicLightMode;
+            if (mode == EngineConfig.DynamicLightMode.OFF && lightVolumeAvailable) {
+                lightVolume.invalidate();
+            }
             try {
-                shader.initialize();
+                shader.initialize(mode, lightVolumeAvailable);
             } catch (RuntimeException e) {
                 AureumMod.LOGGER.error("Failed reloading chunk shaders; keeping previous compiled programs.", e);
             }
@@ -141,33 +150,40 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
             int camBlockX, int camBlockY, int camBlockZ,
             EngineConfig.DynamicLightMode mode
     ) {
-        if (initialized) {
+        if (initialized && lightVolumeAvailable) {
             lightVolume.updateAndPropagate(world, manager, lightUbo, camBlockX, camBlockY, camBlockZ, mode);
         }
     }
 
     @Override
     public void markDynamicLightBlockDirty(WorldClient world, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
-        if (initialized) {
+        if (initialized && lightVolumeAvailable && AureumMod.getConfig().dynamicLightMode != EngineConfig.DynamicLightMode.OFF) {
             lightVolume.getOpacityGrid().markBlockRangeDirty(world, minX, minY, minZ, maxX, maxY, maxZ);
         }
     }
 
     @Override
+    public void markDynamicLightChunkLoaded(WorldClient world, int chunkX, int chunkZ) {
+        if (initialized && lightVolumeAvailable && AureumMod.getConfig().dynamicLightMode != EngineConfig.DynamicLightMode.OFF) {
+            lightVolume.getOpacityGrid().markChunkLoaded(world, chunkX, chunkZ);
+        }
+    }
+
+    @Override
     public OpacityVolumeGrid getOpacityVolumeGrid() {
-        return lightVolume.getOpacityGrid();
+        return lightVolumeAvailable ? lightVolume.getOpacityGrid() : null;
     }
 
     @Override
     public void bindDynamicLightVolume() {
-        if (initialized) {
+        if (initialized && lightVolumeAvailable) {
             lightVolume.bindTexturesForSampling();
         }
     }
 
     @Override
     public void unbindDynamicLightVolume() {
-        if (initialized) {
+        if (initialized && lightVolumeAvailable) {
             lightVolume.unbindTexturesForSampling();
         }
     }
@@ -224,12 +240,24 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     }
 
     @Override
+    public void setSkyFogState(
+            boolean enabled,
+            float skyR, float skyG, float skyB,
+            float sunriseR, float sunriseG, float sunriseB, float sunriseA,
+            float sunDirX, float sunDirY, float sunDirZ
+    ) {
+        shader.setSkyFogState(enabled, skyR, skyG, skyB, sunriseR, sunriseG, sunriseB, sunriseA, sunDirX, sunDirY, sunDirZ);
+    }
+
+    @Override
     public void uploadSection(int chunkX, int sectionY, int chunkZ, SectionMeshData mesh) {
         if (!initialized) {
             return;
         }
         regionStorage.uploadSection(
-                chunkX, sectionY, chunkZ, mesh, sharedIbo, stagingBuffer, syncManager.getDeferFrameId(), useDsa
+                chunkX, sectionY, chunkZ, mesh, sharedIbo, stagingBuffer,
+                ringBuffer.getMetaBufferId(), translucentRingBuffer.getIboId(),
+                syncManager.getDeferFrameId(), useDsa
         );
     }
 
@@ -263,12 +291,14 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
         if (commandBuilder.consumeCommandOverflow() && ringBuffer.canGrow()) {
             if (syncManager.waitForAllSlots()) {
                 ringBuffer.grow(ringBuffer.getMaxCommandsPerFrame() * 2);
+                regionStorage.rebindAllMetaBuffers(ringBuffer.getMetaBufferId());
             }
         }
         int neededTranslucent = commandBuilder.consumeTranslucentOverflowNeededIndices();
         if (neededTranslucent > 0 && translucentRingBuffer.canGrow()) {
             if (syncManager.waitForAllSlots()) {
                 translucentRingBuffer.grow(Math.max(translucentRingBuffer.getMaxIndicesPerFrame() * 2, neededTranslucent));
+                regionStorage.rebindAllTranslucentIbos(translucentRingBuffer.getIboId());
             }
         }
 
@@ -359,7 +389,6 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
             boolean boundLightTextures = false;
             try {
                 GL15.glBindBuffer(GL40.GL_DRAW_INDIRECT_BUFFER, ringBuffer.getCmdBufferId());
-                GL30.glBindBufferBase(GL43.GL_SHADER_STORAGE_BUFFER, 0, ringBuffer.getMetaBufferId());
                 if (hasLights && lightUbo.getBufferId() != 0) {
                     GL30.glBindBufferRange(
                             GL31.GL_UNIFORM_BUFFER,
@@ -368,8 +397,10 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
                             lightUbo.getCurrentSlotByteOffset(),
                             UniformLightBuffer.UBO_BYTES
                     );
-                    lightVolume.bindTexturesForSampling();
-                    boundLightTextures = true;
+                    if (lightVolumeAvailable) {
+                        lightVolume.bindTexturesForSampling();
+                        boundLightTextures = true;
+                    }
                 }
 
                 if (pass == RenderPassType.TRANSLUCENT) {
@@ -381,7 +412,7 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
                 if (DEBUG_GL) {
                     int err = GL11.glGetError();
                     if (err != GL11.GL_NO_ERROR) {
-                        AureumMod.LOGGER.error("Aureum GL error 0x{} after pass {}", Integer.toHexString(err), pass);
+                        AureumMod.LOGGER.error("GL error 0x{} after pass {}", Integer.toHexString(err), pass);
                     }
                 }
             } finally {

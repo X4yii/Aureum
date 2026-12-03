@@ -401,8 +401,6 @@ public final class MdiCommandBuilder {
         if (totalPassCommands > 0) {
             ctx.ringBuffer.flushCommands(passStartCmd, totalPassCommands);
             ctx.translucentRingBuffer.flushFrame();
-            int ringIboId = ctx.translucentRingBuffer.getIboId();
-            int defaultIboId = ctx.sharedIbo.getIboId();
             int boundLitState = -1;
             int subBatchCount = reverseAccumulator.size();
 
@@ -417,24 +415,15 @@ public final class MdiCommandBuilder {
                     boundLitState = wantLit;
                 }
                 RenderRegion region = ctx.visibleRegions.get(reverseAccumulator.regionIdx[idx]);
-                GL30.glBindVertexArray(region.getVaoId());
                 boolean usesRing = reverseAccumulator.usesRing[idx];
-                if (usesRing) {
-                    GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, ringIboId);
-                }
-                try {
-                    GL45.nglMultiDrawElementsIndirect(
-                            GL11.GL_TRIANGLES,
-                            usesRing ? GL11.GL_UNSIGNED_INT : GL11.GL_UNSIGNED_SHORT,
-                            ctx.ringBuffer.commandByteOffset(reverseAccumulator.starts[idx]),
-                            countInBatch,
-                            PersistentRingBuffer.COMMAND_STRIDE_BYTES
-                    );
-                } finally {
-                    if (usesRing) {
-                        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, defaultIboId);
-                    }
-                }
+                GL30.glBindVertexArray(usesRing ? region.getTranslucentVaoId() : region.getVaoId());
+                GL45.nglMultiDrawElementsIndirect(
+                        GL11.GL_TRIANGLES,
+                        usesRing ? GL11.GL_UNSIGNED_INT : GL11.GL_UNSIGNED_SHORT,
+                        ctx.ringBuffer.commandByteOffset(reverseAccumulator.starts[idx]),
+                        countInBatch,
+                        PersistentRingBuffer.COMMAND_STRIDE_BYTES
+                );
                 currentFrameDrawCalls++;
             }
         }

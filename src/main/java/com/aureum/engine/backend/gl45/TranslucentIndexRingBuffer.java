@@ -1,7 +1,6 @@
 package com.aureum.engine.backend.gl45;
 
 import com.aureum.AureumMod;
-import org.lwjgl.opengl.GL15;
 
 import java.nio.IntBuffer;
 
@@ -32,7 +31,7 @@ public final class TranslucentIndexRingBuffer {
         long totalBytes = (long) capacityPerFrame * Integer.BYTES * FRAMES_IN_FLIGHT;
         PersistentGlBuffer nextBuf = new PersistentGlBuffer();
         try {
-            nextBuf.allocate(GL15.GL_ELEMENT_ARRAY_BUFFER, totalBytes);
+            nextBuf.allocate(totalBytes);
         } catch (RuntimeException e) {
             nextBuf.destroy();
             throw e;

@@ -91,6 +91,10 @@ public final class FastParticleRenderer {
     private int uFogEnd = -1;
     private int uFogDensity = -1;
     private int uFogColor = -1;
+    private int uSkyFogEnabled = -1;
+    private int uSkyColor = -1;
+    private int uSunriseColor = -1;
+    private int uSunDir = -1;
     private int uAtlas = -1;
     private int uLightmap = -1;
 
@@ -98,6 +102,16 @@ public final class FastParticleRenderer {
     private float layerRotX, layerRotZ, layerRotYZ, layerRotXY, layerRotXZ;
     private int queuedCount = 0;
     private boolean wroteParticlesThisFrame = false;
+    private boolean frameUniformsUploaded = false;
+    private int cachedFogMode = -1;
+    private float cachedFogR = Float.NaN, cachedFogG = Float.NaN, cachedFogB = Float.NaN;
+    private float cachedFogStart = Float.NaN, cachedFogEnd = Float.NaN, cachedFogDensity = Float.NaN;
+    private int cachedSkyFogEnabled = -1;
+    private float cachedSkyR = Float.NaN, cachedSkyG = Float.NaN, cachedSkyB = Float.NaN;
+    private float cachedSunriseR = Float.NaN, cachedSunriseG = Float.NaN, cachedSunriseB = Float.NaN, cachedSunriseA = Float.NaN;
+    private float cachedSunDirX = Float.NaN, cachedSunDirY = Float.NaN, cachedSunDirZ = Float.NaN;
+    private int cachedHasDynLights = -1;
+    private int cachedSmoothLight = -1;
 
     private FastParticleRenderer() {
     }
@@ -114,6 +128,7 @@ public final class FastParticleRenderer {
         instanceCursor = 0;
         queuedCount = 0;
         wroteParticlesThisFrame = false;
+        frameUniformsUploaded = false;
     }
 
     public void finishFrame() {
@@ -303,69 +318,131 @@ public final class FastParticleRenderer {
         queuedCount = 0;
 
         GlMatrixCapture.copyLastMvp(mvp);
-        WorldRenderer aureum = WorldRenderer.getInstance();
-        aureum.ensureFogCapturedForFrame();
+        WorldRenderer renderer = WorldRenderer.getInstance();
+        renderer.ensureFogCapturedForFrame();
         Minecraft mc = Minecraft.getMinecraft();
         try (GLStateTracker.Scope ignored = GLStateTracker.pushMdiState()) {
             boolean dynLightsBound = false;
             try {
-                boolean hasActiveLights = aureum.getActiveDynamicLightCount() > 0
+                boolean hasActiveLights = renderer.getActiveDynamicLightCount() > 0
                         && AureumMod.getConfig().dynamicLightMode != com.aureum.config.EngineConfig.DynamicLightMode.OFF;
-                dynLightsBound = hasActiveLights && aureum.bindDynamicLightsUbo();
+                dynLightsBound = hasActiveLights && renderer.bindDynamicLightsUbo();
                 if (dynLightsBound) {
-                    aureum.bindDynamicLightVolume();
+                    renderer.bindDynamicLightVolume();
                 }
 
                 GL20.glUseProgram(programId);
-                GL20.glUniformMatrix4fv(uModelViewProj, false, mvp);
-                GL20.glUniform3f(uCamRight, layerRotX, 0.0f, layerRotYZ);
-                GL20.glUniform3f(uCamUp, layerRotXY, layerRotZ, layerRotXZ);
-                CameraState cam = aureum.getLastCamera();
-                OpacityVolumeGrid opGrid = aureum.getOpacityVolumeGrid();
-                int gridOx = opGrid != null ? opGrid.getOriginX() : 0;
-                int gridOy = opGrid != null ? opGrid.getOriginY() : 0;
-                int gridOz = opGrid != null ? opGrid.getOriginZ() : 0;
-                double camX = cam != null ? cam.x() : Particle.interpPosX;
-                double camY = cam != null ? cam.y() : Particle.interpPosY;
-                double camZ = cam != null ? cam.z() : Particle.interpPosZ;
-                lightCoords.update(Particle.interpPosX, Particle.interpPosY, Particle.interpPosZ, camX, camY, camZ, gridOx, gridOy, gridOz);
+                if (!frameUniformsUploaded) {
+                    GL20.glUniformMatrix4fv(uModelViewProj, false, mvp);
+                    GL20.glUniform3f(uCamRight, layerRotX, 0.0f, layerRotYZ);
+                    GL20.glUniform3f(uCamUp, layerRotXY, layerRotZ, layerRotXZ);
+                    CameraState cam = renderer.getLastCamera();
+                    OpacityVolumeGrid opGrid = renderer.getOpacityVolumeGrid();
+                    int gridOx = opGrid != null ? opGrid.getOriginX() : 0;
+                    int gridOy = opGrid != null ? opGrid.getOriginY() : 0;
+                    int gridOz = opGrid != null ? opGrid.getOriginZ() : 0;
+                    double camX = cam != null ? cam.x() : Particle.interpPosX;
+                    double camY = cam != null ? cam.y() : Particle.interpPosY;
+                    double camZ = cam != null ? cam.z() : Particle.interpPosZ;
+                    lightCoords.update(Particle.interpPosX, Particle.interpPosY, Particle.interpPosZ, camX, camY, camZ, gridOx, gridOy, gridOz);
 
-                if (uCameraFrac >= 0) {
-                    GL20.glUniform3f(uCameraFrac, lightCoords.getOriginFracX(), lightCoords.getOriginFracY(), lightCoords.getOriginFracZ());
-                }
-                if (uHasDynLights >= 0) {
-                    GL20.glUniform1i(uHasDynLights, dynLightsBound ? 1 : 0);
-                }
-                if (dynLightsBound) {
-                    if (uLightGridRelOrigin >= 0 && opGrid != null) {
-                        GL20.glUniform3i(
-                                uLightGridRelOrigin,
-                                lightCoords.getGridRelOriginX(),
-                                lightCoords.getGridRelOriginY(),
-                                lightCoords.getGridRelOriginZ()
-                        );
+                    if (uCameraFrac >= 0) {
+                        GL20.glUniform3f(uCameraFrac, lightCoords.getOriginFracX(), lightCoords.getOriginFracY(), lightCoords.getOriginFracZ());
                     }
-                    if (uParticleToCamBlock >= 0) {
-                        GL20.glUniform3f(
-                                uParticleToCamBlock,
-                                lightCoords.getCamRelOffsetX(),
-                                lightCoords.getCamRelOffsetY(),
-                                lightCoords.getCamRelOffsetZ()
-                        );
+                    int wantDyn = dynLightsBound ? 1 : 0;
+                    if (uHasDynLights >= 0 && wantDyn != cachedHasDynLights) {
+                        GL20.glUniform1i(uHasDynLights, wantDyn);
+                        cachedHasDynLights = wantDyn;
                     }
-                    if (uSmoothLight >= 0) {
-                        GL20.glUniform1i(uSmoothLight, mc.gameSettings.ambientOcclusion != 0 ? 1 : 0);
+                    if (dynLightsBound) {
+                        if (uLightGridRelOrigin >= 0 && opGrid != null) {
+                            GL20.glUniform3i(
+                                    uLightGridRelOrigin,
+                                    lightCoords.getGridRelOriginX(),
+                                    lightCoords.getGridRelOriginY(),
+                                    lightCoords.getGridRelOriginZ()
+                            );
+                        }
+                        if (uParticleToCamBlock >= 0) {
+                            GL20.glUniform3f(
+                                    uParticleToCamBlock,
+                                    lightCoords.getCamRelOffsetX(),
+                                    lightCoords.getCamRelOffsetY(),
+                                    lightCoords.getCamRelOffsetZ()
+                            );
+                        }
+                        int wantSmooth = mc.gameSettings.ambientOcclusion != 0 ? 1 : 0;
+                        if (uSmoothLight >= 0 && wantSmooth != cachedSmoothLight) {
+                            GL20.glUniform1i(uSmoothLight, wantSmooth);
+                            cachedSmoothLight = wantSmooth;
+                        }
                     }
-                }
 
-                FogStateController fog = aureum.getFogController();
-                int fogMode = fog.getActiveMode();
-                GL20.glUniform1i(uFogMode, fogMode);
-                if (fogMode != 0) {
-                    GL20.glUniform4f(uFogColor, fog.getActiveR(), fog.getActiveG(), fog.getActiveB(), 1.0f);
-                    GL20.glUniform1f(uFogStart, fog.getActiveStart());
-                    GL20.glUniform1f(uFogEnd, fog.getActiveEnd());
-                    GL20.glUniform1f(uFogDensity, fog.getActiveDensity());
+                    FogStateController fog = renderer.getFogController();
+                    int fogMode = fog.getActiveMode();
+                    float fR = fog.getActiveR();
+                    float fG = fog.getActiveG();
+                    float fB = fog.getActiveB();
+                    float fS = fog.getActiveStart();
+                    float fE = fog.getActiveEnd();
+                    float fD = fog.getActiveDensity();
+                    if (fogMode != cachedFogMode || fR != cachedFogR || fG != cachedFogG || fB != cachedFogB
+                            || fS != cachedFogStart || fE != cachedFogEnd || fD != cachedFogDensity) {
+                        GL20.glUniform1i(uFogMode, fogMode);
+                        if (fogMode != 0) {
+                            GL20.glUniform4f(uFogColor, fR, fG, fB, 1.0f);
+                            GL20.glUniform1f(uFogStart, fS);
+                            GL20.glUniform1f(uFogEnd, fE);
+                            GL20.glUniform1f(uFogDensity, fD);
+                        }
+                        cachedFogMode = fogMode;
+                        cachedFogR = fR;
+                        cachedFogG = fG;
+                        cachedFogB = fB;
+                        cachedFogStart = fS;
+                        cachedFogEnd = fE;
+                        cachedFogDensity = fD;
+                    }
+                    int skyEnabled = fog.isActiveSkyFogEnabled() ? 1 : 0;
+                    float skyR = fog.getActiveSkyR();
+                    float skyG = fog.getActiveSkyG();
+                    float skyB = fog.getActiveSkyB();
+                    float sunR = fog.getActiveSunriseR();
+                    float sunG = fog.getActiveSunriseG();
+                    float sunB = fog.getActiveSunriseB();
+                    float sunA = fog.getActiveSunriseA();
+                    float sunX = fog.getActiveSunDirX();
+                    float sunY = fog.getActiveSunDirY();
+                    float sunZ = fog.getActiveSunDirZ();
+                    if (uSkyFogEnabled >= 0 && (skyEnabled != cachedSkyFogEnabled
+                            || (skyEnabled != 0 && (skyR != cachedSkyR || skyG != cachedSkyG || skyB != cachedSkyB
+                            || sunR != cachedSunriseR || sunG != cachedSunriseG || sunB != cachedSunriseB || sunA != cachedSunriseA
+                            || sunX != cachedSunDirX || sunY != cachedSunDirY || sunZ != cachedSunDirZ)))) {
+                        GL20.glUniform1i(uSkyFogEnabled, skyEnabled);
+                        if (skyEnabled != 0) {
+                            if (uSkyColor >= 0) {
+                                GL20.glUniform3f(uSkyColor, skyR, skyG, skyB);
+                            }
+                            if (uSunriseColor >= 0) {
+                                GL20.glUniform4f(uSunriseColor, sunR, sunG, sunB, sunA);
+                            }
+                            if (uSunDir >= 0) {
+                                GL20.glUniform3f(uSunDir, sunX, sunY, sunZ);
+                            }
+                            cachedSkyR = skyR;
+                            cachedSkyG = skyG;
+                            cachedSkyB = skyB;
+                            cachedSunriseR = sunR;
+                            cachedSunriseG = sunG;
+                            cachedSunriseB = sunB;
+                            cachedSunriseA = sunA;
+                            cachedSunDirX = sunX;
+                            cachedSunDirY = sunY;
+                            cachedSunDirZ = sunZ;
+                        }
+                        cachedSkyFogEnabled = skyEnabled;
+                    }
+                    frameUniformsUploaded = true;
                 }
 
                 int slotIndex = syncManager.getCurrentFrameSlot();
@@ -375,8 +452,8 @@ public final class FastParticleRenderer {
                 GL42.glDrawElementsInstancedBaseInstance(GL11.GL_TRIANGLES, 6, GL11.GL_UNSIGNED_INT, 0L, count, baseInstance);
             } finally {
                 if (dynLightsBound) {
-                    aureum.unbindDynamicLightVolume();
-                    aureum.unbindDynamicLightsUbo();
+                    renderer.unbindDynamicLightVolume();
+                    renderer.unbindDynamicLightsUbo();
                 }
             }
         }
@@ -416,6 +493,10 @@ public final class FastParticleRenderer {
             uFogEnd = GL20.glGetUniformLocation(programId, "uFogEnd");
             uFogDensity = GL20.glGetUniformLocation(programId, "uFogDensity");
             uFogColor = GL20.glGetUniformLocation(programId, "uFogColor");
+            uSkyFogEnabled = GL20.glGetUniformLocation(programId, "uSkyFogEnabled");
+            uSkyColor = GL20.glGetUniformLocation(programId, "uSkyColor");
+            uSunriseColor = GL20.glGetUniformLocation(programId, "uSunriseColor");
+            uSunDir = GL20.glGetUniformLocation(programId, "uSunDir");
             uAtlas = GL20.glGetUniformLocation(programId, "uAtlas");
             uLightmap = GL20.glGetUniformLocation(programId, "uLightmap");
 
@@ -435,7 +516,7 @@ public final class FastParticleRenderer {
             GL20.glUseProgram(0);
 
             long totalBytes = (long) MAX_INSTANCES_PER_FRAME * INSTANCE_STRIDE_BYTES * EngineConstants.FRAMES_IN_FLIGHT;
-            instanceVbo.allocate(GL15.GL_ARRAY_BUFFER, totalBytes);
+            instanceVbo.allocate(totalBytes);
 
             int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
             int prevArray = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
@@ -495,5 +576,9 @@ public final class FastParticleRenderer {
         initFailed = false;
         instanceCursor = 0;
         queuedCount = 0;
+        cachedFogMode = -1;
+        cachedSkyFogEnabled = -1;
+        cachedHasDynLights = -1;
+        cachedSmoothLight = -1;
     }
 }

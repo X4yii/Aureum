@@ -2,7 +2,6 @@ package com.aureum.features.dynamiclights;
 
 import com.aureum.engine.EngineConstants;
 import com.aureum.engine.backend.gl45.PersistentGlBuffer;
-import org.lwjgl.opengl.GL31;
 import org.lwjgl.system.MemoryUtil;
 
 public final class UniformLightBuffer {
@@ -21,7 +20,7 @@ public final class UniformLightBuffer {
             return;
         }
         long totalBytes = (long) SLOT_STRIDE_BYTES * FRAMES_IN_FLIGHT;
-        buffer.allocate(GL31.GL_UNIFORM_BUFFER, totalBytes);
+        buffer.allocate(totalBytes);
         java.util.Arrays.fill(slotNeedsZeroWrite, true);
     }
 

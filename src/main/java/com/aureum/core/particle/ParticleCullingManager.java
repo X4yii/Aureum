@@ -11,6 +11,7 @@ import net.minecraft.util.math.AxisAlignedBB;
 public final class ParticleCullingManager {
     private static final float PARTICLE_HALF_EXTENT = 0.75f;
     private static final double MIN_PARTICLE_DIST = 96.0;
+    private static final int EMITTER_FX_LAYER = 3;
 
     private static int renderedCount = 0;
     private static int culledCount = 0;
@@ -32,10 +33,48 @@ public final class ParticleCullingManager {
         cachedActive = renderer.isActive();
         cachedFrustum = cachedActive ? renderer.getFrustumCuller() : null;
         Minecraft mc = Minecraft.getMinecraft();
-        double maxDist = mc != null && mc.gameSettings != null
-                ? Math.max(MIN_PARTICLE_DIST, mc.gameSettings.renderDistanceChunks * 12.0)
-                : MIN_PARTICLE_DIST;
+        double maxDist = computeMaxParticleDistance(mc != null && mc.gameSettings != null
+                ? mc.gameSettings.renderDistanceChunks
+                : 0);
         cachedMaxDistSq = maxDist * maxDist;
+    }
+
+    public static double computeMaxParticleDistance(int renderDistanceChunks) {
+        return Math.max(MIN_PARTICLE_DIST, renderDistanceChunks * 12.0);
+    }
+
+    public static boolean shouldSpawn(Particle effect, Entity viewEntity) {
+        if (effect == null || viewEntity == null || !cachedActive) {
+            return true;
+        }
+        int fxLayer = effect.getFXLayer();
+        if (fxLayer == EMITTER_FX_LAYER) {
+            return true;
+        }
+        if (!(effect instanceof ParticleAccessor acc)) {
+            return true;
+        }
+        return isWithinSpawnDistance(
+                acc.aureum$getPosX(), acc.aureum$getPosY(), acc.aureum$getPosZ(),
+                viewEntity.posX, viewEntity.posY, viewEntity.posZ,
+                fxLayer,
+                cachedMaxDistSq
+        );
+    }
+
+    public static boolean isWithinSpawnDistance(
+            double px, double py, double pz,
+            double vx, double vy, double vz,
+            int fxLayer,
+            double maxDistSq
+    ) {
+        if (fxLayer == EMITTER_FX_LAYER) {
+            return true;
+        }
+        double dx = px - vx;
+        double dy = py - vy;
+        double dz = pz - vz;
+        return dx * dx + dy * dy + dz * dz <= maxDistSq;
     }
 
     public static boolean shouldRender(Particle particle, Entity viewEntity) {
@@ -97,10 +136,16 @@ public final class ParticleCullingManager {
             double maxDistSq,
             FrustumCuller frustum
     ) {
+        if (frustum == null
+                || !Double.isFinite(minX) || !Double.isFinite(minY) || !Double.isFinite(minZ)
+                || !Double.isFinite(maxX) || !Double.isFinite(maxY) || !Double.isFinite(maxZ)
+                || !Double.isFinite(camX) || !Double.isFinite(camY) || !Double.isFinite(camZ)) {
+            return false;
+        }
         double cx = (minX + maxX) * 0.5 - camX;
         double cy = (minY + maxY) * 0.5 - camY;
         double cz = (minZ + maxZ) * 0.5 - camZ;
-        if (cx * cx + cy * cy + cz * cz > maxDistSq) {
+        if (!(cx * cx + cy * cy + cz * cz <= maxDistSq)) {
             return false;
         }
         float margin = 0.25f;

@@ -1,10 +1,8 @@
 package com.aureum.engine.backend.gl45;
 
 import com.aureum.engine.EngineConstants;
-import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL31;
-import org.lwjgl.opengl.GL42;
 import org.lwjgl.opengl.GL45;
 import org.lwjgl.system.MemoryUtil;
 
@@ -32,7 +30,7 @@ public final class StagingUploadBuffer {
         this.useDsa = useDsa;
         this.slotBytes = Math.min(MAX_SLOT_BYTES, Math.max(MIN_SLOT_BYTES, requestedSlotBytes));
         long totalBytes = (long) slotBytes * FRAMES_IN_FLIGHT;
-        buffer.allocate(GL31.GL_COPY_READ_BUFFER, totalBytes);
+        buffer.allocate(totalBytes);
     }
 
     public void beginFrame(int frameSlot) {
