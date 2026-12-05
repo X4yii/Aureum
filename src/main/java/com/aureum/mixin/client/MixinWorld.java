@@ -1,7 +1,11 @@
 package com.aureum.mixin.client;
 
+import com.aureum.AureumMod;
+import com.aureum.core.FastEntityUnload;
 import com.aureum.engine.WorldRenderer;
 import com.aureum.features.colormaps.CustomColormapManager;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.entity.Entity;
 import net.minecraft.util.math.BlockPos;
@@ -11,6 +15,9 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+import java.util.Collection;
+import java.util.List;
 
 @Mixin(World.class)
 public abstract class MixinWorld {
@@ -89,5 +96,25 @@ public abstract class MixinWorld {
             }
             cir.setReturnValue(new Vec3d(r, g, b));
         }
+    }
+
+    @WrapOperation(
+            method = "updateEntities",
+            at = @At(value = "INVOKE", target = "Ljava/util/List;removeAll(Ljava/util/Collection;)Z"),
+            require = 0
+    )
+    private boolean aureum$fastRemoveUnloadedEntities(List<Object> list, Collection<?> toRemove, Operation<Boolean> original) {
+        World self = (World) (Object) this;
+        if (self.isRemote
+                && AureumMod.getConfig().enableFastEntityUnload
+                && !FastEntityUnload.isExternalUnloadModPresent()
+                && toRemove != null
+                && toRemove.size() > 8) {
+            try {
+                return FastEntityUnload.removeAllFast(list, toRemove);
+            } catch (Throwable ignored) {
+            }
+        }
+        return original.call(list, toRemove);
     }
 }

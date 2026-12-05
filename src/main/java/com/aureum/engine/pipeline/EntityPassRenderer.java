@@ -1,7 +1,6 @@
 package com.aureum.engine.pipeline;
 
 import com.aureum.AureumMod;
-import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2IntMaps;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import net.minecraft.client.Minecraft;
@@ -156,6 +155,10 @@ public final class EntityPassRenderer {
             entityBatchRenderer.beginPass();
 
             var provider = world.getChunkProvider();
+            int camCx = (int) Math.floor(camX) >> 4;
+            int camCz = (int) Math.floor(camZ) >> 4;
+            int maxEntityChunkDist = Math.max(1, mc.gameSettings.renderDistanceChunks);
+            int maxEntityChunkDistSq = maxEntityChunkDist * maxEntityChunkDist + 1;
             if (pass == 0) {
                 var budgetProvider = com.aureum.api.spi.SpiRegistry.getEntityRenderBudgetProvider();
                 boolean hasBudgetProvider = budgetProvider != com.aureum.api.spi.IEntityRenderBudgetProvider.NO_OP;
@@ -166,6 +169,11 @@ public final class EntityPassRenderer {
                     int syMask = entry.getIntValue();
                     int cx = (int) (colKey >> 32);
                     int cz = (int) colKey;
+                    int dcx = cx - camCx;
+                    int dcz = cz - camCz;
+                    if (dcx * dcx + dcz * dcz > maxEntityChunkDistSq) {
+                        continue;
+                    }
                     Chunk chunk = provider.getLoadedChunk(cx, cz);
                     if (chunk == null || chunk.isEmpty()) {
                         continue;
@@ -287,17 +295,17 @@ public final class EntityPassRenderer {
                     int syMask = entry.getIntValue();
                     int cx = (int) (colKey >> 32);
                     int cz = (int) colKey;
+                    int dcx = cx - camCx;
+                    int dcz = cz - camCz;
+                    if (dcx * dcx + dcz * dcz > maxEntityChunkDistSq) {
+                        continue;
+                    }
                     Chunk chunk = provider.getLoadedChunk(cx, cz);
                     if (chunk == null || chunk.isEmpty() || chunk.getTileEntityMap().isEmpty()) {
                         continue;
                     }
                     for (TileEntity te : chunk.getTileEntityMap().values()) {
                         if (te == null || te.isInvalid()) {
-                            continue;
-                        }
-                        int sy = te.getPos().getY() >> 4;
-                        boolean sectionVisible = sy >= 0 && sy < 16 && (syMask & (1 << sy)) != 0;
-                        if (!sectionVisible && te.getMaxRenderDistanceSquared() <= 4096.0) {
                             continue;
                         }
                         TileEntitySpecialRenderer<TileEntity> renderer = teDispatcher.getRenderer(te);
@@ -309,6 +317,8 @@ public final class EntityPassRenderer {
                             globalTesrScratch.put(te, Boolean.TRUE);
                             continue;
                         }
+                        int sy = te.getPos().getY() >> 4;
+                        boolean sectionVisible = sy >= 0 && sy < 16 && (syMask & (1 << sy)) != 0;
                         if (!sectionVisible || globalTesrScratch.containsKey(te)) {
                             continue;
                         }
