@@ -13,6 +13,7 @@
     "client.MixinGlStateManager",
     "client.MixinMinecraft",
     "client.MixinModelRenderer",
+    "client.MixinNetHandlerPlayClient",
     "client.MixinRenderLivingBase",
     "client.RenderAccessor",
     "client.RenderLivingBaseAccessor",

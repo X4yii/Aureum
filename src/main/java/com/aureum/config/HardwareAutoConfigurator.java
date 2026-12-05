@@ -5,11 +5,20 @@ public final class HardwareAutoConfigurator {
     public static final int VRAM_BALANCED_MB = 1536;
     public static final int VRAM_GENEROUS_MB = 3072;
 
+    public static final long UPLOAD_BUDGET_CONSERVATIVE_NS = 2_000_000L;
+    public static final long UPLOAD_BUDGET_BALANCED_NS = 3_000_000L;
+    public static final long UPLOAD_BUDGET_GENEROUS_NS = 4_500_000L;
+
+    public static final long CAPTURE_BUDGET_CONSERVATIVE_NS = 2_500_000L;
+    public static final long CAPTURE_BUDGET_BALANCED_NS = 4_000_000L;
+    public static final long CAPTURE_BUDGET_GENEROUS_NS = 5_500_000L;
+
     public record RuntimeSettings(
             int meshingThreads,
             int vramBudgetMb,
             int maxDynamicLights,
-            boolean modernBackendActive
+            long uploadBudgetNs,
+            long captureBudgetNs
     ) {
     }
 
@@ -20,7 +29,6 @@ public final class HardwareAutoConfigurator {
         if (config == null || hw == null) {
             return;
         }
-        config.enableChunkRenderer = hw.supportsModernMdiBackend();
         config.meshingThreads = computeRecommendedThreads(hw);
         config.vramPreset = computeRecommendedVramPreset(hw);
         config.enableCaveCulling = true;
@@ -32,7 +40,7 @@ public final class HardwareAutoConfigurator {
         config.enableFastClouds = true;
         config.enableFastWeather = true;
 
-        if (hw.isLikelyIntegratedGpu() || hw.logicalCores() <= 4) {
+        if (!hw.supportsComputeShader() || hw.isLikelyIntegratedGpu() || hw.logicalCores() <= 4) {
             config.dynamicLightMode = EngineConfig.DynamicLightMode.OFF;
             config.maxDynamicLights = 16;
         } else if (hw.isHighEndDiscreteGpu()) {
@@ -51,10 +59,36 @@ public final class HardwareAutoConfigurator {
         int threads = config.meshingThreads > 0
                 ? Math.max(1, Math.min(EngineConfig.MAX_MESHING_THREADS, config.meshingThreads))
                 : computeRecommendedThreads(hw);
-        int vramBudgetMb = resolveVramBudgetMb(config.vramPreset, hw);
+        EngineConfig.VramPreset effectivePreset = (config.vramPreset == null || config.vramPreset == EngineConfig.VramPreset.AUTO)
+                ? computeRecommendedVramPreset(hw)
+                : config.vramPreset;
+        int vramBudgetMb = resolveVramBudgetMb(effectivePreset, hw);
         int dynamicLights = Math.max(EngineConfig.MIN_DYNAMIC_LIGHTS, Math.min(EngineConfig.MAX_DYNAMIC_LIGHTS, config.maxDynamicLights));
-        boolean modernActive = config.enableChunkRenderer && hw != null && hw.supportsModernMdiBackend();
-        return new RuntimeSettings(threads, vramBudgetMb, dynamicLights, modernActive);
+        long uploadBudgetNs = resolveUploadBudgetNs(effectivePreset);
+        long captureBudgetNs = resolveCaptureBudgetNs(effectivePreset);
+        return new RuntimeSettings(threads, vramBudgetMb, dynamicLights, uploadBudgetNs, captureBudgetNs);
+    }
+
+    public static long resolveUploadBudgetNs(EngineConfig.VramPreset preset) {
+        if (preset == null) {
+            return UPLOAD_BUDGET_BALANCED_NS;
+        }
+        return switch (preset) {
+            case CONSERVATIVE -> UPLOAD_BUDGET_CONSERVATIVE_NS;
+            case GENEROUS -> UPLOAD_BUDGET_GENEROUS_NS;
+            default -> UPLOAD_BUDGET_BALANCED_NS;
+        };
+    }
+
+    public static long resolveCaptureBudgetNs(EngineConfig.VramPreset preset) {
+        if (preset == null) {
+            return CAPTURE_BUDGET_BALANCED_NS;
+        }
+        return switch (preset) {
+            case CONSERVATIVE -> CAPTURE_BUDGET_CONSERVATIVE_NS;
+            case GENEROUS -> CAPTURE_BUDGET_GENEROUS_NS;
+            default -> CAPTURE_BUDGET_BALANCED_NS;
+        };
     }
 
     public static int computeRecommendedThreads(HardwareDetector.HardwareReport hw) {
@@ -62,10 +96,10 @@ public final class HardwareAutoConfigurator {
         if (cores <= 4) {
             return 2;
         }
-        if (cores <= 6) {
+        if (cores <= 8) {
             return 3;
         }
-        return Math.min(12, Math.max(4, cores - 2));
+        return Math.min(8, Math.max(4, cores / 2));
     }
 
     public static EngineConfig.VramPreset computeRecommendedVramPreset(HardwareDetector.HardwareReport hw) {

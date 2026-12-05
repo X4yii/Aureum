@@ -321,6 +321,13 @@ public final class VideoSettingsScreen extends GuiBaseScreen {
                     VideoHotReloadCoordinator.applyInstant("Random Entities", null);
                 });
 
+        addToggle(Category.QUALITY, "Details & Textures", "Emissive Textures", "Renders OptiFine *_e.png fullbright overlays on blocks and entities.",
+                () -> cfg.enableEmissiveTextures,
+                () -> {
+                    cfg.enableEmissiveTextures = !cfg.enableEmissiveTextures;
+                    VideoHotReloadCoordinator.applyEngineRestart("Emissive Textures");
+                });
+
         addCycle(Category.QUALITY, "Details & Textures", "Clouds", "Sky cloud style.",
                 () -> switch (gs.clouds) {
                     case 0 -> "OFF";
@@ -382,13 +389,6 @@ public final class VideoSettingsScreen extends GuiBaseScreen {
                     EngineConfig.VramPreset[] vals = EngineConfig.VramPreset.values();
                     cfg.vramPreset = vals[(cfg.vramPreset.ordinal() + 1) % vals.length];
                     VideoHotReloadCoordinator.applyEngineRestart("VRAM Budget");
-                });
-
-        addToggle(Category.ENGINE, "Core Engine", "MDI Chunk Renderer", "OpenGL 4.3+ Multi-Draw Indirect chunk rendering pipeline.",
-                () -> cfg.enableChunkRenderer,
-                () -> {
-                    cfg.enableChunkRenderer = !cfg.enableChunkRenderer;
-                    VideoHotReloadCoordinator.applyEngineRestart("Chunk Renderer");
                 });
 
         int maxCores = Math.min(EngineConfig.MAX_MESHING_THREADS, Math.max(2, Runtime.getRuntime().availableProcessors()));

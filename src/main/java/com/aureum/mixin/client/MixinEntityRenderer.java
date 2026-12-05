@@ -27,6 +27,13 @@ public abstract class MixinEntityRenderer {
         }
     }
 
+    @Inject(method = "setupFog", at = @At("RETURN"), require = 0)
+    private void aureum$afterSetupFog(int startCoords, float partialTicks, CallbackInfo ci) {
+        if (startCoords == 0) {
+            WorldRenderer.getInstance().onWorldFogSetup(partialTicks);
+        }
+    }
+
     @Inject(method = "renderRainSnow", at = @At("HEAD"), cancellable = true, require = 0)
     private void aureum$onRenderRainSnow(float partialTicks, CallbackInfo ci) {
         if (FastWeatherRenderer.getInstance().render(partialTicks)) {

@@ -28,6 +28,7 @@ public final class HardwareDetector {
             boolean supportsDirectStateAccess,
             boolean hasArbDrawParametersExtension,
             boolean supportsComputeShader,
+            boolean supportsShaderStorageBuffer,
             boolean compatibilityProfile
     ) {
         public HardwareReport(
@@ -48,6 +49,7 @@ public final class HardwareDetector {
                     supportsBufferStorage, supportsMultiDrawIndirect, supportsShaderDrawParameters,
                     supportsDirectStateAccess, supportsShaderDrawParameters,
                     glMajor > 4 || (glMajor == 4 && glMinor >= 3),
+                    glMajor > 4 || (glMajor == 4 && glMinor >= 3),
                     true
             );
         }
@@ -55,10 +57,8 @@ public final class HardwareDetector {
         public boolean supportsModernMdiBackend() {
             return (glMajor > 4 || (glMajor == 4 && glMinor >= 3))
                     && compatibilityProfile
-                    && supportsBufferStorage
                     && supportsMultiDrawIndirect
-                    && supportsShaderDrawParameters
-                    && supportsComputeShader;
+                    && supportsShaderStorageBuffer;
         }
 
         public boolean isLikelyIntegratedGpu() {
@@ -135,6 +135,7 @@ public final class HardwareDetector {
         boolean drawParams = caps.OpenGL46 || arbDrawParams;
         boolean dsa = caps.OpenGL45 || caps.GL_ARB_direct_state_access;
         boolean compute = caps.OpenGL43 || caps.GL_ARB_compute_shader;
+        boolean ssbo = caps.OpenGL43 || caps.GL_ARB_shader_storage_buffer_object;
 
         return new HardwareReport(
                 cores,
@@ -151,6 +152,7 @@ public final class HardwareDetector {
                 dsa,
                 arbDrawParams,
                 compute,
+                ssbo,
                 compatibilityProfile
         );
     }

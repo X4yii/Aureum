@@ -1,81 +1,18 @@
 package com.aureum.engine;
 
-import com.aureum.engine.culling.SectionPosKey;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-
 import java.util.Arrays;
 
 public final class ChunkLoadScheduler {
     public static final int MAX_RADIAL_RADIUS = EngineConstants.MAX_RENDER_DISTANCE;
-    private static final double FOV_BIAS_STRENGTH = 0.25;
+    public static final double RING_SCORE_STRIDE = 1_000_000.0;
+    public static final double MAX_WITHIN_RING_SCORE = 999_999.0;
+    public static final double NEIGHBOR_SCORE_PENALTY = 100_000_000.0;
+    private static final double FOV_BIAS_STRENGTH = 0.65;
     private static final int INITIAL_CAPACITY = 4096;
-
-    private static final int[] RADIAL_DX;
-    private static final int[] RADIAL_DZ;
-    private static final int[] RADIAL_DIST_SQ;
-
-    static {
-        int diameter = MAX_RADIAL_RADIUS * 2 + 1;
-        int total = diameter * diameter;
-        Integer[] indices = new Integer[total];
-        int[] dxTmp = new int[total];
-        int[] dzTmp = new int[total];
-        int[] d2Tmp = new int[total];
-        int idx = 0;
-        for (int dz = -MAX_RADIAL_RADIUS; dz <= MAX_RADIAL_RADIUS; dz++) {
-            for (int dx = -MAX_RADIAL_RADIUS; dx <= MAX_RADIAL_RADIUS; dx++) {
-                indices[idx] = idx;
-                dxTmp[idx] = dx;
-                dzTmp[idx] = dz;
-                d2Tmp[idx] = dx * dx + dz * dz;
-                idx++;
-            }
-        }
-        Arrays.sort(indices, (a, b) -> Integer.compare(d2Tmp[a], d2Tmp[b]));
-        RADIAL_DX = new int[total];
-        RADIAL_DZ = new int[total];
-        RADIAL_DIST_SQ = new int[total];
-        for (int i = 0; i < total; i++) {
-            int src = indices[i];
-            RADIAL_DX[i] = dxTmp[src];
-            RADIAL_DZ[i] = dzTmp[src];
-            RADIAL_DIST_SQ[i] = d2Tmp[src];
-        }
-    }
-
-    @FunctionalInterface
-    public interface RadialChunkConsumer {
-        void accept(int chunkX, int chunkZ);
-    }
 
     @FunctionalInterface
     public interface RadialChunkPredicate {
         boolean test(int chunkX, int chunkZ);
-    }
-
-    public static void forEachRadialChunk(int centerCx, int centerCz, int radius, RadialChunkConsumer consumer) {
-        forEachRadialChunkWhile(centerCx, centerCz, radius, (cx, cz) -> {
-            consumer.accept(cx, cz);
-            return true;
-        });
-    }
-
-    public static boolean forEachRadialChunkWhile(int centerCx, int centerCz, int radius, RadialChunkPredicate predicate) {
-        int r = Math.max(1, Math.min(MAX_RADIAL_RADIUS, radius));
-        int maxDistSq = 2 * r * r;
-        for (int i = 0; i < RADIAL_DX.length; i++) {
-            if (RADIAL_DIST_SQ[i] > maxDistSq) {
-                break;
-            }
-            int dx = RADIAL_DX[i];
-            int dz = RADIAL_DZ[i];
-            if (Math.abs(dx) <= r && Math.abs(dz) <= r) {
-                if (!predicate.test(centerCx + dx, centerCz + dz)) {
-                    return false;
-                }
-            }
-        }
-        return true;
     }
 
     public static int chunkRing(int cx, int cz, int camCx, int camCz) {
@@ -116,37 +53,11 @@ public final class ChunkLoadScheduler {
             int chunkX, int sectionY, int chunkZ
     ) {
         double withinRing = computePriorityScore(camX, camY, camZ, lookX, lookY, lookZ, chunkX, sectionY, chunkZ);
-        return ring * 1_000_000.0 + Math.min(999_999.0, withinRing);
+        return ring * RING_SCORE_STRIDE + Math.min(MAX_WITHIN_RING_SCORE, withinRing);
     }
 
-    public static int scanRadialWindow(
-            int centerCx, int centerCz, int radius,
-            int startCursor, int maxSteps,
-            RadialChunkPredicate predicate
-    ) {
-        int r = Math.max(1, Math.min(MAX_RADIAL_RADIUS, radius));
-        int maxDistSq = 2 * r * r;
-        int len = RADIAL_DX.length;
-        int idx = (startCursor >= 0 && startCursor < len) ? startCursor : 0;
-        int visited = 0;
-        while (visited < maxSteps) {
-            if (idx >= len || RADIAL_DIST_SQ[idx] > maxDistSq) {
-                idx = 0;
-                if (visited > 0) {
-                    break;
-                }
-            }
-            int dx = RADIAL_DX[idx];
-            int dz = RADIAL_DZ[idx];
-            idx++;
-            if (Math.abs(dx) <= r && Math.abs(dz) <= r) {
-                visited++;
-                if (!predicate.test(centerCx + dx, centerCz + dz)) {
-                    break;
-                }
-            }
-        }
-        return idx;
+    public static double computeRingDistanceScore(int ring, double distSq) {
+        return ring * RING_SCORE_STRIDE + Math.min(MAX_WITHIN_RING_SCORE, distSq);
     }
 
     private long[] keys = new long[INITIAL_CAPACITY];
@@ -220,29 +131,6 @@ public final class ChunkLoadScheduler {
                 -Math.sin(pitchRad),
                 Math.cos(yawRad) * cosPitch
         };
-    }
-
-    public void collectDirtyCandidates(LongOpenHashSet dirtySections, double camX, double camY, double camZ) {
-        collectDirtyCandidates(dirtySections, camX, camY, camZ, Integer.MAX_VALUE);
-    }
-
-    public void collectDirtyCandidates(LongOpenHashSet dirtySections, double camX, double camY, double camZ, int maxInspect) {
-        clear();
-        int limit = maxInspect > 0 ? maxInspect : Integer.MAX_VALUE;
-        int seen = 0;
-        var it = dirtySections.iterator();
-        while (it.hasNext() && seen < limit) {
-            long key = it.nextLong();
-            int cx = SectionPosKey.unpackChunkX(key);
-            int sy = SectionPosKey.unpackSectionY(key);
-            int cz = SectionPosKey.unpackChunkZ(key);
-            double dx = ((cx << 4) + 8.0) - camX;
-            double dy = ((sy << 4) + 8.0) - camY;
-            double dz = ((cz << 4) + 8.0) - camZ;
-            addCandidate(key, dx * dx + dy * dy + dz * dz);
-            seen++;
-        }
-        sortByScoreAscending();
     }
 
     private void quickSort(int low, int high) {

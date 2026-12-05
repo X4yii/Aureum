@@ -3,15 +3,15 @@ package com.aureum.engine;
 import com.aureum.AureumMod;
 import com.aureum.config.EngineConfig;
 import com.aureum.config.HardwareAutoConfigurator;
-import com.aureum.core.FrameTimeTracker;
+import com.aureum.config.HardwareDetector;
+import com.aureum.config.UnsupportedHardwareGuard;
 import com.aureum.core.particle.ParticleCullingManager;
+import com.aureum.debug.ChunkLoadMetrics;
 import com.aureum.engine.backend.CameraState;
 import com.aureum.engine.backend.ChunkRenderBackend;
 import com.aureum.engine.backend.RenderPassType;
 import com.aureum.engine.backend.gl45.GL45MDIBackend;
-import com.aureum.engine.backend.gl45.GlMatrixCapture;
 import com.aureum.engine.culling.FrustumCuller;
-import com.aureum.engine.culling.HierarchicalVisibilityCuller;
 import com.aureum.engine.culling.SectionPosKey;
 import com.aureum.engine.meshing.ChunkMeshingPipeline;
 import com.aureum.engine.meshing.QuadEncoder;
@@ -20,40 +20,42 @@ import com.aureum.engine.pipeline.EntityPassRenderer;
 import com.aureum.engine.pipeline.FastCloudRenderer;
 import com.aureum.engine.pipeline.FastWeatherRenderer;
 import com.aureum.engine.pipeline.FogStateController;
+import com.aureum.engine.pipeline.FogStateMirror;
 import com.aureum.engine.pipeline.particle.FastParticleRenderer;
 import com.aureum.features.animations.SmartAnimationTracker;
 import com.aureum.features.dynamiclights.DynamicLightManager;
-import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import com.aureum.features.dynamiclights.OpacityVolumeGrid;
+import com.aureum.features.entitymodels.cem.CemRegistry;
+import com.aureum.features.entitymodels.random.RandomEntitiesManager;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.WorldClient;
+import net.minecraft.client.renderer.DestroyBlockProgress;
+import net.minecraft.client.renderer.chunk.RenderChunk;
 import net.minecraft.client.renderer.culling.ICamera;
 import net.minecraft.client.renderer.texture.TextureMap;
+import net.minecraft.client.shader.Framebuffer;
+import net.minecraft.client.shader.ShaderGroup;
 import net.minecraft.entity.Entity;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.BlockRenderLayer;
 
+import java.util.Map;
 import java.util.Set;
 
 public final class WorldRenderer {
     private static final WorldRenderer INSTANCE = new WorldRenderer();
-    private static final long UPLOAD_BUDGET_NS = 1_500_000L;
-    private static final long CAPTURE_BUDGET_NS = 1_500_000L;
     private static final long WORKER_STALL_THRESHOLD_NS = 2_000_000_000L;
     private static final long ALFHEIM_FLUSH_INTERVAL_NS = 50_000_000L;
 
     private final CompatibilityFallback fallback = new CompatibilityFallback();
     private final EntityPassRenderer entityPassRenderer = new EntityPassRenderer();
     private final ChunkStreamingCoordinator streaming = new ChunkStreamingCoordinator();
-    private final FrustumCuller frustumCuller = new FrustumCuller();
-    private final HierarchicalVisibilityCuller visibilityCuller = new HierarchicalVisibilityCuller();
+    private final VisibilityCoordinator visibility = new VisibilityCoordinator();
+    private final FrameTelemetry telemetry = new FrameTelemetry();
     private final DynamicLightManager dynamicLightManager = new DynamicLightManager();
     private final FogStateController fogController = new FogStateController();
-    private final Long2IntOpenHashMap visibleColumnMasks = new Long2IntOpenHashMap(512);
     private final LongArrayList evictedKeysScratch = new LongArrayList(256);
-
-    private final float[] mvpMatrix = new float[16];
-    private final float[] lastCullMvp = new float[16];
     private final float[] cameraOffsetScratch = new float[3];
 
     private ChunkRenderBackend backend;
@@ -62,11 +64,7 @@ public final class WorldRenderer {
     private CameraState lastCamera;
     private CameraState lastRealCamera;
     private double framePartialTicks = 1.0;
-    private double lastCullX = Double.NaN, lastCullY = Double.NaN, lastCullZ = Double.NaN;
-    private float lastCullYaw = Float.NaN, lastCullPitch = Float.NaN;
-    private float lastProj0 = Float.NaN, lastProj5 = Float.NaN;
-    private int lastRenderDistance = -1;
-    private float lastCullFogEnd = Float.POSITIVE_INFINITY;
+
     private enum LifecycleState {
         INACTIVE,
         ACTIVE,
@@ -74,25 +72,16 @@ public final class WorldRenderer {
         CIRCUIT_BREAKER_TRIPPED
     }
 
-    private boolean cullingDirty = true;
-    private boolean visibleCollectionDirty = true;
     private boolean fogCapturedThisFrame = false;
     private long lastAlfheimFlushNs = 0L;
-    private long lastSetupPrepareFrameNs = 0L;
-    private long lastSetupDynLightsNs = 0L;
-    private long lastSetupAlfheimFlushNs = 0L;
-    private long lastSetupDrainDirtyNs = 0L;
-    private long lastSetupUploadNs = 0L;
-    private long lastSetupVisibilityCullNs = 0L;
-    private long lastSetupDiscoverRadialNs = 0L;
     private LifecycleState lifecycleState = LifecycleState.INACTIVE;
     private boolean renderingHand = false;
     private boolean renderingParticles = false;
     private boolean samplingStaticLightOnly = false;
     private volatile boolean activeDynamicLightsPresent = false;
+    private boolean reloadingInProgress = false;
 
     private WorldRenderer() {
-        visibleColumnMasks.defaultReturnValue(0);
     }
 
     public static WorldRenderer getInstance() {
@@ -130,11 +119,20 @@ public final class WorldRenderer {
         return fogController;
     }
 
+    public void beginChunkPacketScope() {
+        streaming.beginChunkPacketScope();
+    }
+
+    public void endChunkPacketScope() {
+        streaming.endChunkPacketScope();
+    }
+
     public void onWorldChanged(WorldClient newWorld) {
         shutdown();
         if (AureumMod.getOffHeapArenaManager() != null) {
             AureumMod.getOffHeapArenaManager().trim();
         }
+        ChunkLoadMetrics.getInstance().reset();
         lifecycleState = LifecycleState.INACTIVE;
         this.activeWorld = newWorld;
         activateEngine();
@@ -156,8 +154,6 @@ public final class WorldRenderer {
         }
     }
 
-    private boolean reloadingInProgress = false;
-
     public void onReloadRenderers() {
         if (lifecycleState == LifecycleState.CIRCUIT_BREAKER_TRIPPED || reloadingInProgress) {
             return;
@@ -176,14 +172,14 @@ public final class WorldRenderer {
     }
 
     private void activateEngine() {
-        if (activeWorld == null || !AureumMod.getConfig().enableChunkRenderer) {
+        if (activeWorld == null) {
             return;
         }
+        HardwareDetector.HardwareReport hw = AureumMod.getHardwareReport();
+        UnsupportedHardwareGuard.enforceOrCrash(hw);
         HardwareAutoConfigurator.RuntimeSettings runtime = AureumMod.getRuntimeSettings();
-        com.aureum.config.HardwareDetector.HardwareReport hw = AureumMod.getHardwareReport();
-        if (runtime == null || !runtime.modernBackendActive()) {
-            AureumMod.LOGGER.info("Aureum GL 4.3+ MDI backend not active on this GPU; keeping vanilla chunk renderer.");
-            return;
+        if (runtime == null) {
+            runtime = HardwareAutoConfigurator.resolveRuntime(AureumMod.getConfig(), hw);
         }
 
         try {
@@ -199,18 +195,16 @@ public final class WorldRenderer {
             this.fallback.resetStats();
             this.streaming.reset();
             this.fogController.reset();
-            this.visibleColumnMasks.clear();
-            this.visibilityCuller.invalidateCache();
+            FogStateMirror.reset();
+            this.visibility.reset();
             FastCloudRenderer.getInstance().invalidate();
             FastWeatherRenderer.getInstance().invalidate();
-            this.cullingDirty = true;
-            this.visibleCollectionDirty = true;
             this.lifecycleState = LifecycleState.ACTIVE;
             AureumMod.LOGGER.info("WorldRenderer activated with {} ({} worker threads).",
                     backend.getName(), runtime.meshingThreads());
         } catch (Throwable t) {
-            AureumMod.LOGGER.error("Failed to initialize GL45MDIBackend; falling back to vanilla renderer.", t);
             shutdown();
+            throw UnsupportedHardwareGuard.buildBackendInitCrash(hw, t);
         }
     }
 
@@ -223,7 +217,7 @@ public final class WorldRenderer {
     public void markBlockRangeDirty(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
         if (isActive() && activeWorld != null) {
             streaming.markBlockRangeDirty(activeWorld, minX, minY, minZ, maxX, maxY, maxZ);
-            if (backend != null) {
+            if (backend != null && !streaming.isInChunkPacketScope()) {
                 backend.markDynamicLightBlockDirty(activeWorld, minX, minY, minZ, maxX, maxY, maxZ);
             }
         }
@@ -236,8 +230,7 @@ public final class WorldRenderer {
     }
 
     public void invalidateCulling() {
-        cullingDirty = true;
-        visibleCollectionDirty = true;
+        visibility.invalidateAll();
     }
 
     public void markSectionDirty(int chunkX, int sectionY, int chunkZ) {
@@ -247,25 +240,32 @@ public final class WorldRenderer {
     }
 
     public void onChunkLoaded(int chunkX, int chunkZ) {
+        onChunkLoaded(chunkX, chunkZ, true);
+    }
+
+    public void onChunkLoaded(int chunkX, int chunkZ, boolean fullChunk) {
         if (!isActive() || activeWorld == null) {
             return;
         }
-        streaming.onChunkLoaded(activeWorld, chunkX, chunkZ);
-        if (backend != null) {
-            var opacityGrid = backend.getOpacityVolumeGrid();
-            if (opacityGrid != null) {
-                opacityGrid.markChunkLoaded(activeWorld, chunkX, chunkZ);
-            }
+        long t0 = System.nanoTime();
+        boolean removedAny = streaming.onChunkLoaded(activeWorld, meshingPipeline, backend, chunkX, chunkZ, fullChunk);
+        if (removedAny) {
+            visibility.invalidateAll();
         }
+        if (backend != null) {
+            backend.markDynamicLightChunkLoaded(activeWorld, chunkX, chunkZ);
+        }
+        ChunkLoadMetrics.getInstance().recordEngineChunkWork(System.nanoTime() - t0);
     }
 
     public void onChunkUnloaded(int chunkX, int chunkZ) {
         if (!isActive()) {
             return;
         }
+        long t0 = System.nanoTime();
         streaming.onChunkUnloaded(meshingPipeline, backend, chunkX, chunkZ);
-        cullingDirty = true;
-        visibleCollectionDirty = true;
+        visibility.invalidateAll();
+        ChunkLoadMetrics.getInstance().recordEngineChunkWork(System.nanoTime() - t0);
     }
 
     public void setupTerrain(Entity viewEntity, double partialTicks) {
@@ -287,8 +287,7 @@ public final class WorldRenderer {
             pitch = -pitch;
         }
 
-        GlMatrixCapture.captureMvp(mvpMatrix, cameraOffsetScratch);
-        frustumCuller.setFromMatrix(mvpMatrix);
+        visibility.captureFrustum(cameraOffsetScratch);
         double camX = entityX + cameraOffsetScratch[0];
         double camY = entityY + cameraOffsetScratch[1];
         double camZ = entityZ + cameraOffsetScratch[2];
@@ -304,44 +303,113 @@ public final class WorldRenderer {
         ParticleCullingManager.beginFrame();
         FastParticleRenderer.getInstance().beginFrame();
         fogCapturedThisFrame = false;
+
         long t0 = System.nanoTime();
         if (backend.isFrameOpen()) {
             backend.finishFrame();
         }
         backend.prepareFrame(lastCamera);
         long t1 = System.nanoTime();
-        lastSetupPrepareFrameNs = Math.max(0L, t1 - t0);
         if (!backend.isFrameOpen()) {
-            lastSetupDynLightsNs = 0L;
-            lastSetupAlfheimFlushNs = 0L;
-            lastSetupDrainDirtyNs = 0L;
-            lastSetupUploadNs = 0L;
-            lastSetupVisibilityCullNs = 0L;
-            lastSetupDiscoverRadialNs = 0L;
+            telemetry.resetSkippedFrame(t1 - t0);
             return;
         }
+        telemetry.setPrepareFrameNs(t1 - t0);
         meshingPipeline.checkStalledWorkers(WORKER_STALL_THRESHOLD_NS);
 
         EngineConfig cfg = AureumMod.getConfig();
         HardwareAutoConfigurator.RuntimeSettings runtime = AureumMod.getRuntimeSettings();
-        if (cfg.dynamicLightMode != EngineConfig.DynamicLightMode.OFF && runtime != null && runtime.maxDynamicLights() > 0) {
+        if (runtime == null) {
+            runtime = HardwareAutoConfigurator.resolveRuntime(cfg, AureumMod.getHardwareReport());
+        }
+
+        updateDynamicLights(cfg, runtime, entityX, entityY, entityZ, partialTicks);
+        long t2 = System.nanoTime();
+        telemetry.setDynLightsNs(t2 - t1);
+
+        drainMesherRetries();
+        flushAlfheimLightingIfNeeded(camX, camY, camZ);
+        long t3 = System.nanoTime();
+        telemetry.setAlfheimFlushNs(t3 - t2);
+
+        int renderDist = Minecraft.getMinecraft().gameSettings.renderDistanceChunks;
+        long captureDeadline = t3 + runtime.captureBudgetNs();
+        boolean urgentRemain = streaming.drainUrgentDirty(activeWorld, meshingPipeline, backend, captureDeadline, camX, camY, camZ);
+        if (streaming.didLastDrainRemoveSection()) {
+            visibility.invalidateAll();
+        }
+        long tDisc0 = System.nanoTime();
+        if (!urgentRemain) {
+            streaming.discoverRadialSections(
+                    activeWorld, meshingPipeline, lastRealCamera, renderDist, captureDeadline,
+                    backend.getVramCapacityBytes(), backend.getVramBudgetBytes()
+            );
+        }
+        long tDisc1 = System.nanoTime();
+        long discoverNs = Math.max(0L, tDisc1 - tDisc0);
+        telemetry.setDiscoverRadialNs(discoverNs);
+        if (!urgentRemain && !streaming.shouldDeferNeighborDirty() && tDisc1 < captureDeadline) {
+            streaming.drainNeighborDirty(activeWorld, meshingPipeline, backend, captureDeadline, camX, camY, camZ);
+            if (streaming.didLastDrainRemoveSection()) {
+                visibility.invalidateAll();
+            }
+        }
+        long t4 = System.nanoTime();
+        telemetry.setDrainDirtyNs((t4 - t3) - discoverNs);
+
+        int uploaded = meshingPipeline.drainCompletedToBackend(
+                backend,
+                runtime.uploadBudgetNs(),
+                streaming.getSectionVersions(),
+                key -> ChunkStreamingCoordinator.isSectionChunkLoaded(activeWorld, key)
+        );
+        if (uploaded > 0) {
+            RenderChunk.renderChunksUpdated += uploaded;
+            if (meshingPipeline.didLastDrainChangeVisibility()) {
+                visibility.invalidateAll();
+            } else {
+                visibility.markVisibleCollectionDirty();
+            }
+        }
+
+        evictedKeysScratch.clear();
+        backend.enforceVramBudget(lastCamera, evictedKeysScratch);
+        if (!evictedKeysScratch.isEmpty()) {
+            streaming.onEvictedKeys(meshingPipeline, evictedKeysScratch);
+            visibility.invalidateAll();
+        }
+        long t5 = System.nanoTime();
+        telemetry.setUploadNs(t5 - t4);
+
+        visibility.refreshIfNeeded(backend, cfg, fogController, lastRealCamera, lastCamera, renderDist);
+        long t6 = System.nanoTime();
+        telemetry.setVisibilityCullNs(t6 - t5);
+        backend.setFrameMvp(visibility.getMvpMatrix());
+    }
+
+    private void updateDynamicLights(
+            EngineConfig cfg,
+            HardwareAutoConfigurator.RuntimeSettings runtime,
+            double entityX, double entityY, double entityZ,
+            double partialTicks
+    ) {
+        if (cfg.dynamicLightMode != EngineConfig.DynamicLightMode.OFF && runtime.maxDynamicLights() > 0) {
             int camBlockX = (int) Math.floor(entityX);
             int camBlockY = (int) Math.floor(entityY);
             int camBlockZ = (int) Math.floor(entityZ);
-            dynamicLightManager.update(activeWorld, lastCamera, frustumCuller, runtime.maxDynamicLights(), partialTicks);
+            dynamicLightManager.update(activeWorld, lastCamera, visibility.getFrustumCuller(), runtime.maxDynamicLights(), partialTicks);
             activeDynamicLightsPresent = dynamicLightManager.getActiveCount() > 0;
             backend.uploadDynamicLights(dynamicLightManager, camBlockX, camBlockY, camBlockZ);
             backend.updateDynamicLightVolume(activeWorld, dynamicLightManager, camBlockX, camBlockY, camBlockZ, cfg.dynamicLightMode);
-        } else {
-            if (activeDynamicLightsPresent) {
-                dynamicLightManager.update(null, null, null, 0, partialTicks);
-                backend.uploadDynamicLights(dynamicLightManager, 0, 0, 0);
-                activeDynamicLightsPresent = false;
-            }
+        } else if (activeDynamicLightsPresent) {
+            dynamicLightManager.update(null, null, null, 0, partialTicks);
+            backend.uploadDynamicLights(dynamicLightManager, 0, 0, 0);
+            backend.updateDynamicLightVolume(activeWorld, dynamicLightManager, 0, 0, 0, EngineConfig.DynamicLightMode.OFF);
+            activeDynamicLightsPresent = false;
         }
-        long t2 = System.nanoTime();
-        lastSetupDynLightsNs = Math.max(0L, t2 - t1);
+    }
 
+    private void drainMesherRetries() {
         Long retryKey;
         while ((retryKey = meshingPipeline.pollRetrySectionKey()) != null) {
             streaming.markSectionDirty(
@@ -350,121 +418,28 @@ public final class WorldRenderer {
                     SectionPosKey.unpackChunkZ(retryKey)
             );
         }
+    }
 
+    private void flushAlfheimLightingIfNeeded(double camX, double camY, double camZ) {
         if (streaming.hasPendingWork()) {
             long nowNs = System.nanoTime();
             if (nowNs - lastAlfheimFlushNs >= ALFHEIM_FLUSH_INTERVAL_NS) {
                 lastAlfheimFlushNs = nowNs;
-                com.aureum.compat.AlfheimCompat.flushWorldLighting(activeWorld, (int) Math.floor(camX), (int) Math.floor(camY), (int) Math.floor(camZ));
+                com.aureum.compat.AlfheimCompat.flushWorldLighting(
+                        activeWorld, (int) Math.floor(camX), (int) Math.floor(camY), (int) Math.floor(camZ)
+                );
             }
         }
-        long t3 = System.nanoTime();
-        lastSetupAlfheimFlushNs = Math.max(0L, t3 - t2);
+    }
 
-        long captureDeadline = t3 + CAPTURE_BUDGET_NS;
-        streaming.drainDirty(activeWorld, meshingPipeline, backend, captureDeadline, camX, camY, camZ);
-        if (streaming.didLastDrainRemoveSection()) {
-            visibleCollectionDirty = true;
-            cullingDirty = true;
+    public void onWorldFogSetup(float partialTicks) {
+        if (!isActive() || activeWorld == null || lastRealCamera == null || backend == null || !backend.isFrameOpen()) {
+            return;
         }
-        long t4 = System.nanoTime();
-        lastSetupDrainDirtyNs = Math.max(0L, t4 - t3);
-
-        int uploaded = meshingPipeline.drainCompletedToBackend(
-                backend,
-                UPLOAD_BUDGET_NS,
-                streaming.getSectionVersions(),
-                key -> ChunkStreamingCoordinator.isSectionChunkLoaded(activeWorld, key)
-        );
-        if (uploaded > 0) {
-            visibleCollectionDirty = true;
-            if (meshingPipeline.didLastDrainChangeVisibility()) {
-                cullingDirty = true;
-            }
-        }
-
-        evictedKeysScratch.clear();
-        backend.enforceVramBudget(lastCamera, evictedKeysScratch);
-        if (!evictedKeysScratch.isEmpty()) {
-            streaming.onEvictedKeys(meshingPipeline, evictedKeysScratch);
-            cullingDirty = true;
-            visibleCollectionDirty = true;
-        }
-        long t5 = System.nanoTime();
-        lastSetupUploadNs = Math.max(0L, t5 - t4);
-
+        fogController.captureAndApply(activeWorld, lastRealCamera, backend, partialTicks);
+        fogCapturedThisFrame = true;
         int renderDist = Minecraft.getMinecraft().gameSettings.renderDistanceChunks;
-        float proj0 = GlMatrixCapture.getLastProj0();
-        float proj5 = GlMatrixCapture.getLastProj5();
-        boolean mvpChanged = false;
-        for (int i = 0; i < 16; i++) {
-            if (Math.abs(mvpMatrix[i] - lastCullMvp[i]) > 1e-4f) {
-                mvpChanged = true;
-                break;
-            }
-        }
-        float effectiveFogEnd = (cfg.enableFogCulling && fogController.getActiveMode() == 1 && fogController.getActiveEnd() > 0.0f)
-                ? fogController.getActiveEnd()
-                : Float.POSITIVE_INFINITY;
-        boolean fogEndChanged = (Float.isFinite(effectiveFogEnd) != Float.isFinite(lastCullFogEnd))
-                || (Float.isFinite(effectiveFogEnd) && Math.abs(effectiveFogEnd - lastCullFogEnd) > 2.0f);
-        boolean cameraChanged = Double.isNaN(lastCullX)
-                || mvpChanged
-                || fogEndChanged
-                || Math.abs(camX - lastCullX) + Math.abs(camY - lastCullY) + Math.abs(camZ - lastCullZ) > 1e-3
-                || Math.abs(yaw - lastCullYaw) + Math.abs(pitch - lastCullPitch) > 1e-2
-                || Math.abs(proj0 - lastProj0) + Math.abs(proj5 - lastProj5) > 1e-4f
-                || renderDist != lastRenderDistance;
-
-        if (cameraChanged || cullingDirty || visibleCollectionDirty) {
-            System.arraycopy(mvpMatrix, 0, lastCullMvp, 0, 16);
-            backend.beginVisibleCollection();
-            SmartAnimationTracker.beginVisibleCollection();
-            visibleColumnMasks.clear();
-
-            visibilityCuller.collectVisibleSections(
-                    lastRealCamera,
-                    lastCamera,
-                    frustumCuller,
-                    renderDist,
-                    backend::getVisibilityMask,
-                    (cx, sy, cz, facingMask) -> {
-                        long colKey = (((long) cx) << 32) | (cz & 0xFFFFFFFFL);
-                        visibleColumnMasks.put(colKey, visibleColumnMasks.get(colKey) | (1 << sy));
-                        int[] spriteIds = backend.acceptVisibleSection(cx, sy, cz, facingMask);
-                        if (spriteIds != null) {
-                            SmartAnimationTracker.markVisible(spriteIds);
-                        }
-                    },
-                    cullingDirty,
-                    cfg.enableCaveCulling,
-                    cfg.enableCircularRenderDistance,
-                    effectiveFogEnd
-            );
-            backend.finishVisibleCollection(lastRealCamera);
-
-            lastCullX = camX;
-            lastCullY = camY;
-            lastCullZ = camZ;
-            lastCullYaw = yaw;
-            lastCullPitch = pitch;
-            lastProj0 = proj0;
-            lastProj5 = proj5;
-            lastRenderDistance = renderDist;
-            lastCullFogEnd = effectiveFogEnd;
-            cullingDirty = false;
-            visibleCollectionDirty = false;
-        }
-        long t6 = System.nanoTime();
-        lastSetupVisibilityCullNs = Math.max(0L, t6 - t5);
-
-        long discoveryDeadline = Math.max(captureDeadline, t6 + 400_000L);
-        streaming.discoverRadialSections(
-                activeWorld, meshingPipeline, lastRealCamera, renderDist, discoveryDeadline,
-                backend.getVramCapacityBytes(), backend.getVramBudgetBytes()
-        );
-        backend.setFrameMvp(mvpMatrix);
-        lastSetupDiscoverRadialNs = Math.max(0L, System.nanoTime() - t6);
+        visibility.onFogUpdated(backend, AureumMod.getConfig(), fogController, lastRealCamera, lastCamera, renderDist);
     }
 
     public void renderBlockLayer(BlockRenderLayer layer) {
@@ -498,17 +473,17 @@ public final class WorldRenderer {
             ICamera camera,
             float partialTicks,
             Set<TileEntity> globalTileEntities,
-            java.util.Map<Integer, net.minecraft.client.renderer.DestroyBlockProgress> damagedBlocks,
+            Map<Integer, DestroyBlockProgress> damagedBlocks,
             boolean renderOutlines,
-            net.minecraft.client.shader.Framebuffer entityOutlineFramebuffer,
-            net.minecraft.client.shader.ShaderGroup entityOutlineShader
+            Framebuffer entityOutlineFramebuffer,
+            ShaderGroup entityOutlineShader
     ) {
         if (!isActive() || activeWorld == null) {
             return;
         }
         entityPassRenderer.render(
                 activeWorld, viewEntity, camera, partialTicks,
-                globalTileEntities, visibleColumnMasks,
+                globalTileEntities, visibility.getVisibleColumnMasks(),
                 damagedBlocks, renderOutlines, entityOutlineFramebuffer, entityOutlineShader
         );
     }
@@ -554,7 +529,7 @@ public final class WorldRenderer {
     }
 
     public FrustumCuller getFrustumCuller() {
-        return frustumCuller;
+        return visibility.getFrustumCuller();
     }
 
     public int getActiveDynamicLightCount() {
@@ -562,13 +537,13 @@ public final class WorldRenderer {
     }
 
     public int getDynamicLightLightmapCoordAt(double x, double y, double z) {
-        com.aureum.features.dynamiclights.OpacityVolumeGrid opGrid = backend != null ? backend.getOpacityVolumeGrid() : null;
+        OpacityVolumeGrid opGrid = backend != null ? backend.getOpacityVolumeGrid() : null;
         Minecraft mc = Minecraft.getMinecraft();
         boolean smooth = mc == null || mc.gameSettings.ambientOcclusion != 0;
         return dynamicLightManager.getDynamicLightLightmapCoordAt(x, y, z, opGrid, smooth);
     }
 
-    public com.aureum.features.dynamiclights.OpacityVolumeGrid getOpacityVolumeGrid() {
+    public OpacityVolumeGrid getOpacityVolumeGrid() {
         return backend != null ? backend.getOpacityVolumeGrid() : null;
     }
 
@@ -602,7 +577,7 @@ public final class WorldRenderer {
         if (t instanceof OutOfMemoryError oom) {
             throw oom;
         }
-        AureumMod.LOGGER.error("Aureum render failure in {} — tripping circuit breaker and falling back to vanilla renderer.", stage, t);
+        AureumMod.LOGGER.error("Render failure in {} — tripping circuit breaker and falling back to vanilla renderer.", stage, t);
         shutdown();
         lifecycleState = LifecycleState.CIRCUIT_BREAKER_TRIPPED;
         Minecraft mc = Minecraft.getMinecraft();
@@ -636,31 +611,31 @@ public final class WorldRenderer {
     }
 
     public long getLastSetupPrepareFrameNs() {
-        return lastSetupPrepareFrameNs;
+        return telemetry.getPrepareFrameNs();
     }
 
     public long getLastSetupDynLightsNs() {
-        return lastSetupDynLightsNs;
+        return telemetry.getDynLightsNs();
     }
 
     public long getLastSetupAlfheimFlushNs() {
-        return lastSetupAlfheimFlushNs;
+        return telemetry.getAlfheimFlushNs();
     }
 
     public long getLastSetupDrainDirtyNs() {
-        return lastSetupDrainDirtyNs;
+        return telemetry.getDrainDirtyNs();
     }
 
     public long getLastSetupUploadNs() {
-        return lastSetupUploadNs;
+        return telemetry.getUploadNs();
     }
 
     public long getLastSetupVisibilityCullNs() {
-        return lastSetupVisibilityCullNs;
+        return telemetry.getVisibilityCullNs();
     }
 
     public long getLastSetupDiscoverRadialNs() {
-        return lastSetupDiscoverRadialNs;
+        return telemetry.getDiscoverRadialNs();
     }
 
     public int getDirtyQueueSize() {
@@ -698,19 +673,16 @@ public final class WorldRenderer {
         samplingStaticLightOnly = false;
         activeDynamicLightsPresent = false;
         fogController.reset();
+        FogStateMirror.reset();
         fogCapturedThisFrame = false;
-        cullingDirty = true;
-        visibleCollectionDirty = true;
-        lastCullX = Double.NaN;
+        visibility.reset();
         streaming.reset();
-        visibleColumnMasks.clear();
-        visibilityCuller.invalidateCache();
         FastCloudRenderer.getInstance().invalidate();
         FastWeatherRenderer.getInstance().invalidate();
         FastParticleRenderer.getInstance().destroy();
         SmartAnimationTracker.reset();
-        com.aureum.features.entitymodels.random.RandomEntitiesManager.getInstance().clearWorldCache();
-        com.aureum.features.entitymodels.cem.CemRegistry.getInstance().clearWorldCache();
+        RandomEntitiesManager.getInstance().clearWorldCache();
+        CemRegistry.getInstance().clearWorldCache();
         if (backend != null) {
             backend.destroy();
             backend = null;

@@ -63,17 +63,13 @@ public abstract class MixinRenderGlobal {
             return;
         }
         if (aureum$inSetWorld) {
-            if (com.aureum.AureumMod.getConfig().enableChunkRenderer
-                    && com.aureum.AureumMod.getRuntimeSettings() != null
-                    && com.aureum.AureumMod.getRuntimeSettings().modernBackendActive()) {
-                RenderGlobalAccessor acc = (RenderGlobalAccessor) this;
-                if (acc.getRenderDispatcher() == null) {
-                    ChunkRenderDispatcher dummy = new ChunkRenderDispatcher();
-                    dummy.stopWorkerThreads();
-                    acc.setRenderDispatcher(dummy);
-                }
-                ci.cancel();
+            RenderGlobalAccessor acc = (RenderGlobalAccessor) this;
+            if (acc.getRenderDispatcher() == null) {
+                ChunkRenderDispatcher dummy = new ChunkRenderDispatcher();
+                dummy.stopWorkerThreads();
+                acc.setRenderDispatcher(dummy);
             }
+            ci.cancel();
             return;
         }
         if (renderer.isActive()) {
@@ -84,8 +80,24 @@ public abstract class MixinRenderGlobal {
                 net.minecraft.init.Blocks.LEAVES2.setGraphicsLevel(mc.gameSettings.fancyGraphics);
             }
             renderer.onReloadRenderers();
-            aureum$releaseVanillaRenderResources();
-            ci.cancel();
+            if (renderer.isActive()) {
+                aureum$releaseVanillaRenderResources();
+                ci.cancel();
+            } else {
+                RenderGlobalAccessor acc = (RenderGlobalAccessor) this;
+                ChunkRenderDispatcher dispatcher = acc.getRenderDispatcher();
+                if (dispatcher != null) {
+                    dispatcher.stopWorkerThreads();
+                    acc.setRenderDispatcher(null);
+                }
+            }
+        } else if (renderer.isCircuitBreakerTripped()) {
+            RenderGlobalAccessor acc = (RenderGlobalAccessor) this;
+            ChunkRenderDispatcher dispatcher = acc.getRenderDispatcher();
+            if (dispatcher != null) {
+                dispatcher.stopWorkerThreads();
+                acc.setRenderDispatcher(null);
+            }
         }
     }
 

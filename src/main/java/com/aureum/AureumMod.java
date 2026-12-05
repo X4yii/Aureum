@@ -5,12 +5,14 @@ import com.aureum.gui.GuiOpener;
 import com.aureum.config.EngineConfig;
 import com.aureum.config.HardwareAutoConfigurator;
 import com.aureum.config.HardwareDetector;
+import com.aureum.config.UnsupportedHardwareGuard;
 import com.aureum.core.memory.OffHeapArenaManager;
 import com.aureum.debug.DebugOverlay;
 import com.aureum.features.colormaps.CustomColormapManager;
 import com.aureum.features.ctm.CtmModpackConfig;
 import com.aureum.features.ctm.CtmRegistry;
 import com.aureum.features.customsky.CustomSkyRenderer;
+import com.aureum.features.emissive.EmissiveTexturesManager;
 import com.aureum.features.entitymodels.cem.CemRegistry;
 import com.aureum.features.entitymodels.random.RandomEntitiesManager;
 import com.aureum.features.zoom.ZoomController;
@@ -59,6 +61,7 @@ public final class AureumMod {
         config = EngineConfig.loadOrCreate(configPath);
         CtmModpackConfig.loadOrCreate(event.getModConfigurationDirectory().toPath().resolve("aureum_ctm.cfg"));
         MinecraftForge.EVENT_BUS.register(CtmRegistry.getInstance());
+        MinecraftForge.EVENT_BUS.register(EmissiveTexturesManager.getInstance());
         offHeapArenaManager = new OffHeapArenaManager();
         Runtime.getRuntime().addShutdownHook(new Thread(AureumMod::closeOffHeapArenaManager, "Aureum-Shutdown"));
         LOGGER.info("Aureum pre-initialized. Config loaded from {}", configPath);
@@ -149,6 +152,7 @@ public final class AureumMod {
             config = EngineConfig.defaults();
         }
         hardwareReport = HardwareDetector.detect();
+        UnsupportedHardwareGuard.enforceOrCrash(hardwareReport);
         if (!config.hardwareInitialized) {
             HardwareAutoConfigurator.applyRecommended(config, hardwareReport);
             if (configPath != null) {
@@ -166,14 +170,6 @@ public final class AureumMod {
                 runtimeSettings.meshingThreads(),
                 runtimeSettings.vramBudgetMb(),
                 config.dynamicLightMode);
-        if (!runtimeSettings.modernBackendActive()) {
-            LOGGER.warn("GL 4.3+ MDI disabled (GL {}.{}, MDI={}, Storage={}, DrawParams={}); using vanilla renderer.",
-                    hardwareReport.glMajor(),
-                    hardwareReport.glMinor(),
-                    hardwareReport.supportsMultiDrawIndirect(),
-                    hardwareReport.supportsBufferStorage(),
-                    hardwareReport.supportsShaderDrawParameters());
-        }
     }
 
     public static void recalculateHardwareConfig() {

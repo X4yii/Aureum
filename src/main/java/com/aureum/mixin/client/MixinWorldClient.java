@@ -16,11 +16,4 @@ public abstract class MixinWorldClient {
             WorldRenderer.getInstance().onChunkUnloaded(chunkX, chunkZ);
         }
     }
-
-    @Inject(method = "doPreChunk", at = @At("TAIL"))
-    private void aureum$onChunkPostLoad(int chunkX, int chunkZ, boolean loadChunk, CallbackInfo ci) {
-        if (loadChunk && (Object) this == Minecraft.getMinecraft().world) {
-            WorldRenderer.getInstance().onChunkLoaded(chunkX, chunkZ);
-        }
-    }
 }

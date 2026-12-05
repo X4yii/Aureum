@@ -7,6 +7,7 @@ import com.aureum.config.HardwareDetector;
 import com.aureum.core.FrameTimeTracker;
 import com.aureum.core.memory.OffHeapArenaManager;
 import com.aureum.core.particle.ParticleCullingManager;
+import com.aureum.debug.ChunkLoadMetrics;
 import com.aureum.engine.WorldRenderer;
 import com.aureum.engine.backend.ChunkRenderBackend;
 import com.aureum.features.animations.SmartAnimationTracker;
@@ -35,13 +36,9 @@ public final class DebugOverlay {
             if (renderer.isActive()) {
                 backend = renderer.getBackendName() + " (Active)";
             } else if (renderer.isCircuitBreakerTripped()) {
-                backend = "Vanilla Fallback (Circuit Breaker)";
-            } else if (!AureumMod.getConfig().enableChunkRenderer) {
-                backend = "Vanilla (MDI Disabled)";
-            } else if (runtime.modernBackendActive()) {
-                backend = "Modern MDI (Idle)";
+                backend = "Circuit Breaker Tripped";
             } else {
-                backend = "Vanilla Fallback (Unsupported GPU)";
+                backend = "GL45MDI (Idle)";
             }
             event.getRight().add("Backend: " + backend + " | VRAM Preset: " + AureumMod.getConfig().vramPreset);
             event.getRight().add(String.format("GPU: %s (GL %d.%d)", hw.gpuRenderer(), hw.glMajor(), hw.glMinor()));
@@ -70,6 +67,13 @@ public final class DebugOverlay {
                 event.getRight().add(String.format("Drops: %d | AllocFail: %d | Stale: %d",
                         stats.droppedCommands(), stats.failedAllocations(), stats.staleSectionsDiscarded()));
             }
+        }
+
+        ChunkLoadMetrics clm = ChunkLoadMetrics.getInstance();
+        if (clm.getChunksLoadedTotal() > 0L) {
+            event.getRight().add(String.format(java.util.Locale.ROOT, "ChunkNet: %.2f/%.2f ms | Sec/Chunk: %.2f | OpGrid: %d",
+                    clm.getHandleChunkAvgMs(), clm.getHandleChunkMaxMs(),
+                    clm.getRemeshPerChunkRatio(), clm.getOpacityRebuildsTotal()));
         }
 
         if (arena != null) {

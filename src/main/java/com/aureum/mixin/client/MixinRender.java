@@ -2,6 +2,7 @@ package com.aureum.mixin.client;
 
 import com.aureum.AureumMod;
 import com.aureum.config.EngineConfig;
+import com.aureum.features.emissive.EmissiveTexturesManager;
 import com.aureum.features.entitymodels.cem.CemRegistry;
 import com.aureum.features.entitymodels.cem.render.CemRenderContext;
 import com.aureum.features.entitymodels.random.RandomEntitiesManager;
@@ -28,7 +29,8 @@ public abstract class MixinRender<T extends Entity> {
         EngineConfig cfg = AureumMod.getConfig();
         boolean cemActive = cfg.enableCem && CemRegistry.getInstance().hasActiveDefinitions();
         boolean randActive = cfg.enableRandomEntities && RandomEntitiesManager.getInstance().hasActiveVariants();
-        if (!cemActive && !randActive) {
+        boolean emissiveActive = cfg.enableEmissiveTextures && EmissiveTexturesManager.getInstance().hasActiveEntityEmissives();
+        if (!cemActive && !randActive && !emissiveActive) {
             return original.call(entity);
         }
         Entity prevEntity = this.aureum$boundEntity;
@@ -50,7 +52,8 @@ public abstract class MixinRender<T extends Entity> {
         EngineConfig cfg = AureumMod.getConfig();
         boolean cemActive = cfg.enableCem && CemRegistry.getInstance().hasActiveDefinitions();
         boolean randActive = cfg.enableRandomEntities && RandomEntitiesManager.getInstance().hasActiveVariants();
-        if (!cemActive && !randActive) {
+        boolean emissiveActive = cfg.enableEmissiveTextures && EmissiveTexturesManager.getInstance().hasActiveEntityEmissives();
+        if (!cemActive && !randActive && !emissiveActive) {
             original.call(entity, x, y, z, entityYaw, partialTicks);
             return;
         }
@@ -74,7 +77,8 @@ public abstract class MixinRender<T extends Entity> {
         EngineConfig cfg = AureumMod.getConfig();
         boolean cemActive = cfg.enableCem && CemRegistry.getInstance().hasActiveDefinitions();
         boolean randActive = cfg.enableRandomEntities && RandomEntitiesManager.getInstance().hasActiveVariants();
-        if (!cemActive && !randActive) {
+        boolean emissiveActive = cfg.enableEmissiveTextures && EmissiveTexturesManager.getInstance().hasActiveEntityEmissives();
+        if (!cemActive && !randActive && !emissiveActive) {
             return location;
         }
         Entity entity = this.aureum$boundEntity;
@@ -96,6 +100,9 @@ public abstract class MixinRender<T extends Entity> {
         }
         if (cemActive) {
             CemRenderContext.setLastBoundTexture(resolved);
+        }
+        if (emissiveActive) {
+            EmissiveTexturesManager.getInstance().setLastBoundEntityTexture(resolved);
         }
         return resolved;
     }

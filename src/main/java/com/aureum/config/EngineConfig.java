@@ -56,7 +56,6 @@ public final class EngineConfig {
     public boolean hardwareInitialized = false;
     public VramPreset vramPreset = VramPreset.AUTO;
 
-    public boolean enableChunkRenderer = true;
     public boolean enableFastTesrBatching = true;
     public boolean enableSmartAnimations = true;
     public boolean enableCaveCulling = true;
@@ -65,6 +64,8 @@ public final class EngineConfig {
     public boolean enableFastParticles = true;
     public boolean enableFastClouds = true;
     public boolean enableFastWeather = true;
+    public boolean skipClientRelightNonSurface = false;
+    public boolean enableFastEntityUnload = true;
     public boolean enableCustomFog = true;
     public int fogStartChunks = 0;
     public float fogDensity = 1.0f;
@@ -78,6 +79,7 @@ public final class EngineConfig {
     public volatile boolean enableCustomColormaps = true;
     public boolean enableCem = true;
     public boolean enableRandomEntities = true;
+    public volatile boolean enableEmissiveTextures = true;
 
     public DynamicLightMode dynamicLightMode = DynamicLightMode.FAST;
     public int maxDynamicLights = 32;
@@ -126,7 +128,6 @@ public final class EngineConfig {
         EngineConfig def = defaults();
         this.hardwareInitialized = def.hardwareInitialized;
         this.vramPreset = def.vramPreset;
-        this.enableChunkRenderer = def.enableChunkRenderer;
         this.enableFastTesrBatching = def.enableFastTesrBatching;
         this.enableSmartAnimations = def.enableSmartAnimations;
         this.enableCaveCulling = def.enableCaveCulling;
@@ -135,6 +136,8 @@ public final class EngineConfig {
         this.enableFastParticles = def.enableFastParticles;
         this.enableFastClouds = def.enableFastClouds;
         this.enableFastWeather = def.enableFastWeather;
+        this.skipClientRelightNonSurface = def.skipClientRelightNonSurface;
+        this.enableFastEntityUnload = def.enableFastEntityUnload;
         this.enableCustomFog = def.enableCustomFog;
         this.fogStartChunks = def.fogStartChunks;
         this.fogDensity = def.fogDensity;
@@ -147,6 +150,7 @@ public final class EngineConfig {
         this.enableCustomColormaps = def.enableCustomColormaps;
         this.enableCem = def.enableCem;
         this.enableRandomEntities = def.enableRandomEntities;
+        this.enableEmissiveTextures = def.enableEmissiveTextures;
         this.dynamicLightMode = def.dynamicLightMode;
         this.maxDynamicLights = def.maxDynamicLights;
         this.enableDynamicFps = def.enableDynamicFps;
@@ -203,9 +207,6 @@ public final class EngineConfig {
                 new String[]{"AUTO", "CONSERVATIVE", "BALANCED", "GENEROUS"});
         vramPreset = parseEnum(VramPreset.class, vramRaw, VramPreset.AUTO);
 
-        enableChunkRenderer = forge.getBoolean(
-                "enableChunkRenderer", CAT_ENGINE, enableChunkRenderer,
-                "Replaces vanilla chunk renderer with GL 4.5 Multi-Draw Indirect.");
         meshingThreads = forge.getInt(
                 "meshingThreads", CAT_ENGINE, meshingThreads, MIN_MESHING_THREADS, MAX_MESHING_THREADS,
                 "Async chunk meshing worker threads (0 = Auto).");
@@ -230,6 +231,12 @@ public final class EngineConfig {
         enableF3Overlay = forge.getBoolean(
                 "enableF3Overlay", CAT_ENGINE, enableF3Overlay,
                 "Shows renderer telemetry in the F3 debug screen.");
+        skipClientRelightNonSurface = forge.getBoolean(
+                "skipClientRelightNonSurface", CAT_ENGINE, skipClientRelightNonSurface,
+                "Skips vanilla client resetRelightChecks on full chunks in non-surface dimensions when Alfheim is absent.");
+        enableFastEntityUnload = forge.getBoolean(
+                "enableFastEntityUnload", CAT_ENGINE, enableFastEntityUnload,
+                "Uses O(n+m) set-based removal instead of O(n*m) ArrayList.removeAll during client entity unloads.");
 
         String dlRaw = forge.getString(
                 "dynamicLightMode", CAT_QUALITY, dynamicLightMode.name(),
@@ -322,12 +329,14 @@ public final class EngineConfig {
         enableRandomEntities = forge.getBoolean(
                 "enableRandomEntities", CAT_FEATURES, enableRandomEntities,
                 "Enables OptiFine Random Entities textures.");
+        enableEmissiveTextures = forge.getBoolean(
+                "enableEmissiveTextures", CAT_FEATURES, enableEmissiveTextures,
+                "Enables OptiFine Emissive Textures (*_e.png fullbright overlays).");
     }
 
     private void writeToForge(Configuration forge) {
         forge.get(CAT_ENGINE, "hardwareInitialized", false).set(hardwareInitialized);
         forge.get(CAT_ENGINE, "vramPreset", VramPreset.AUTO.name()).set(vramPreset.name());
-        forge.get(CAT_ENGINE, "enableChunkRenderer", true).set(enableChunkRenderer);
         forge.get(CAT_ENGINE, "meshingThreads", 0).set(meshingThreads);
         forge.get(CAT_ENGINE, "enableFastTesrBatching", true).set(enableFastTesrBatching);
         forge.get(CAT_ENGINE, "enableSmartAnimations", true).set(enableSmartAnimations);
@@ -336,6 +345,8 @@ public final class EngineConfig {
         forge.get(CAT_ENGINE, "enableFogCulling", true).set(enableFogCulling);
         forge.get(CAT_ENGINE, "enableFastParticles", true).set(enableFastParticles);
         forge.get(CAT_ENGINE, "enableF3Overlay", true).set(enableF3Overlay);
+        forge.get(CAT_ENGINE, "skipClientRelightNonSurface", false).set(skipClientRelightNonSurface);
+        forge.get(CAT_ENGINE, "enableFastEntityUnload", true).set(enableFastEntityUnload);
 
         forge.get(CAT_QUALITY, "dynamicLightMode", DynamicLightMode.FAST.name()).set(dynamicLightMode.name());
         forge.get(CAT_QUALITY, "maxDynamicLights", 32).set(maxDynamicLights);
@@ -367,6 +378,7 @@ public final class EngineConfig {
         forge.get(CAT_FEATURES, "enableCustomColormaps", true).set(enableCustomColormaps);
         forge.get(CAT_FEATURES, "enableCem", true).set(enableCem);
         forge.get(CAT_FEATURES, "enableRandomEntities", true).set(enableRandomEntities);
+        forge.get(CAT_FEATURES, "enableEmissiveTextures", true).set(enableEmissiveTextures);
     }
 
     private static <E extends Enum<E>> E parseEnum(Class<E> type, String raw, E fallback) {

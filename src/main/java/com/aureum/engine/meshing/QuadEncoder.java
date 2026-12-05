@@ -1,10 +1,12 @@
 package com.aureum.engine.meshing;
 
+import com.aureum.AureumMod;
 import com.aureum.core.memory.OffHeapArenaManager;
 import com.aureum.engine.backend.ChunkRenderBackend;
 import com.aureum.engine.backend.RenderPassType;
 import com.aureum.engine.pipeline.CompatibilityFallback;
 import com.aureum.features.animations.SmartAnimationTracker;
+import com.aureum.features.emissive.EmissiveTexturesManager;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
@@ -83,6 +85,12 @@ public final class QuadEncoder {
             case TRANSLUCENT -> RenderPassType.TRANSLUCENT;
             default -> RenderPassType.CUTOUT;
         };
+    }
+
+    public static RenderPassType resolveEmissivePass(RenderPassType basePass) {
+        return basePass == RenderPassType.TRANSLUCENT
+                ? RenderPassType.TRANSLUCENT
+                : RenderPassType.CUTOUT;
     }
 
     public static FacingBucket toBucket(EnumFacing cullFace) {
@@ -198,6 +206,31 @@ public final class QuadEncoder {
             int[] vertexSkyLight,
             TextureAtlasSprite overrideSprite
     ) {
+        encodeQuad(
+                pass, cullFace, quad,
+                localX, localY, localZ,
+                offsetX, offsetY, offsetZ,
+                tintRgb, blockLight255, skyLight255,
+                shadeMultiplier, vertexAo, vertexBlockLight, vertexSkyLight,
+                overrideSprite, false
+        );
+    }
+
+    private void encodeQuad(
+            RenderPassType pass,
+            EnumFacing cullFace,
+            BakedQuad quad,
+            int localX, int localY, int localZ,
+            float offsetX, float offsetY, float offsetZ,
+            int tintRgb,
+            int blockLight255, int skyLight255,
+            float shadeMultiplier,
+            float[] vertexAo,
+            int[] vertexBlockLight,
+            int[] vertexSkyLight,
+            TextureAtlasSprite overrideSprite,
+            boolean emissiveOverlay
+    ) {
         int[] data = quad.getVertexData();
         if (data == null || data.length < 12) {
             if (fallback != null) {
@@ -233,12 +266,13 @@ public final class QuadEncoder {
         }
 
         EnumFacing face = quad.getFace();
-        boolean applyDiffuse = quad.shouldApplyDiffuseLighting();
+        boolean applyDiffuse = !emissiveOverlay && quad.shouldApplyDiffuseLighting();
         int fallbackNormalFlags = VertexFormat20B.packNormalAndFlags(
                 face != null ? face.getXOffset() : 0.0f,
                 face != null ? face.getYOffset() : 1.0f,
                 face != null ? face.getZOffset() : 0.0f,
-                applyDiffuse
+                applyDiffuse,
+                emissiveOverlay
         );
 
         float rMul = ((tintRgb >> 16) & 0xFF) / 255.0f * shadeMultiplier;
@@ -266,7 +300,7 @@ public final class QuadEncoder {
                 fallback.recordClampedVertex();
             }
 
-            int rawColor = layout.colorIntOffset() >= 0 ? data[base + layout.colorIntOffset()] : 0xFFFFFFFF;
+            int rawColor = (!emissiveOverlay && layout.colorIntOffset() >= 0) ? data[base + layout.colorIntOffset()] : 0xFFFFFFFF;
             float u = layout.uv0IntOffset() >= 0 ? Float.intBitsToFloat(data[base + layout.uv0IntOffset()]) : 0.0f;
             float vv = layout.uv0IntOffset() >= 0 ? Float.intBitsToFloat(data[base + layout.uv0IntOffset() + 1]) : 0.0f;
             if (remapUv) {
@@ -303,7 +337,7 @@ public final class QuadEncoder {
                 int nzByte = (byte) ((packedNormal >> 16) & 0xFF);
                 if (nxByte != 0 || nyByte != 0 || nzByte != 0) {
                     hasCustomNormal = true;
-                    int bf = applyDiffuse ? 127 : 0;
+                    int bf = emissiveOverlay ? ((-127) & 0xFF) : (applyDiffuse ? 127 : 0);
                     nf = (nxByte & 0xFF) | ((nyByte & 0xFF) << 8) | ((nzByte & 0xFF) << 16) | (bf << 24);
                 }
             }
@@ -342,6 +376,35 @@ public final class QuadEncoder {
 
         if (acc.trackCentroids) {
             acc.addCentroid(cx * 0.25f, cy * 0.25f, cz * 0.25f);
+        }
+
+        if (!emissiveOverlay
+                && activeSprite != null
+                && AureumMod.getConfig().enableEmissiveTextures
+                && EmissiveTexturesManager.getInstance().hasActiveBlockEmissives()) {
+            TextureAtlasSprite emissiveSprite = EmissiveTexturesManager.getInstance().getBlockEmissiveSprite(activeSprite);
+            if (emissiveSprite != null) {
+                float eps = VertexFormat20B.POS_INV_SCALE;
+                float epsX = face != null ? face.getXOffset() * eps : 0.0f;
+                float epsY = face != null ? face.getYOffset() * eps : 0.0f;
+                float epsZ = face != null ? face.getZOffset() * eps : 0.0f;
+                RenderPassType emissivePass = resolveEmissivePass(pass);
+                encodeQuad(
+                        emissivePass,
+                        cullFace,
+                        quad,
+                        localX, localY, localZ,
+                        offsetX + epsX, offsetY + epsY, offsetZ + epsZ,
+                        0xFFFFFF,
+                        255, 255,
+                        1.0f,
+                        null,
+                        null,
+                        null,
+                        emissiveSprite,
+                        true
+                );
+            }
         }
     }
 
