@@ -8,6 +8,7 @@ import com.aureum.engine.backend.CameraState;
 import com.aureum.engine.backend.ChunkRenderBackend;
 import com.aureum.engine.backend.GLStateTracker;
 import com.aureum.engine.backend.RenderPassType;
+import com.aureum.engine.pipeline.FogStateController;
 import com.aureum.features.dynamiclights.DynamicLightManager;
 import com.aureum.features.dynamiclights.GpuLightVolume;
 import com.aureum.features.dynamiclights.OpacityVolumeGrid;
@@ -240,13 +241,33 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     }
 
     @Override
+    public void setCustomFogEnabled(boolean enabled) {
+        shader.setCustomFogEnabled(enabled);
+    }
+
+    @Override
     public void setSkyFogState(
             boolean enabled,
             float skyR, float skyG, float skyB,
+            float skyPlaneInvDist,
             float sunriseR, float sunriseG, float sunriseB, float sunriseA,
             float sunDirX, float sunDirY, float sunDirZ
     ) {
-        shader.setSkyFogState(enabled, skyR, skyG, skyB, sunriseR, sunriseG, sunriseB, sunriseA, sunDirX, sunDirY, sunDirZ);
+        shader.setSkyFogState(
+                enabled,
+                skyR, skyG, skyB,
+                skyPlaneInvDist,
+                sunriseR, sunriseG, sunriseB, sunriseA,
+                sunDirX, sunDirY, sunDirZ
+        );
+    }
+
+    @Override
+    public void setCelestialFogState(
+            float celestialAlpha,
+            float moonUMin, float moonVMin, float moonUMax, float moonVMax
+    ) {
+        shader.setCelestialFogState(celestialAlpha, moonUMin, moonVMin, moonUMax, moonVMax);
     }
 
     @Override
@@ -387,6 +408,7 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
 
         try (GLStateTracker.Scope ignored = GLStateTracker.pushMdiState()) {
             boolean boundLightTextures = false;
+            boolean boundCelestialTextures = false;
             try {
                 GL15.glBindBuffer(GL40.GL_DRAW_INDIRECT_BUFFER, ringBuffer.getCmdBufferId());
                 if (hasLights && lightUbo.getBufferId() != 0) {
@@ -402,6 +424,10 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
                         boundLightTextures = true;
                     }
                 }
+                if (shader.shouldBindCelestialTextures()) {
+                    FogStateController.bindCelestialTextures();
+                    boundCelestialTextures = true;
+                }
 
                 if (pass == RenderPassType.TRANSLUCENT) {
                     commandBuilder.renderReversePass(drawContext);
@@ -416,6 +442,9 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
                     }
                 }
             } finally {
+                if (boundCelestialTextures) {
+                    FogStateController.unbindCelestialTextures();
+                }
                 if (boundLightTextures) {
                     lightVolume.unbindTexturesForSampling();
                 }

@@ -2,6 +2,7 @@ package com.aureum.engine.backend.gl45;
 
 import com.aureum.AureumMod;
 import com.aureum.config.EngineConfig;
+import com.aureum.engine.pipeline.FogStateController;
 import com.aureum.features.dynamiclights.GpuLightVolume;
 import com.aureum.features.dynamiclights.UniformLightBuffer;
 import org.lwjgl.opengl.GL11;
@@ -19,14 +20,23 @@ public final class ChunkShaderProgram {
     private ProgramVariant translucentLitVariant;
 
     private boolean lastHasLightVolume = true;
+    private boolean customFogEnabled = false;
     private boolean skyFogEnabled = false;
     private float skyR, skyG, skyB;
+    private float skyPlaneInvDist = 0.0f;
     private float sunriseR, sunriseG, sunriseB, sunriseA;
     private float sunDirX, sunDirY = 1.0f, sunDirZ;
+    private float celestialAlpha = 0.0f;
+    private float moonUMin = 0.0f, moonVMin = 0.0f, moonUMax = 0.0f, moonVMax = 0.0f;
+
+    public void setCustomFogEnabled(boolean enabled) {
+        this.customFogEnabled = enabled;
+    }
 
     public void setSkyFogState(
             boolean enabled,
             float skyR, float skyG, float skyB,
+            float skyPlaneInvDist,
             float sunriseR, float sunriseG, float sunriseB, float sunriseA,
             float sunDirX, float sunDirY, float sunDirZ
     ) {
@@ -34,6 +44,7 @@ public final class ChunkShaderProgram {
         this.skyR = skyR;
         this.skyG = skyG;
         this.skyB = skyB;
+        this.skyPlaneInvDist = skyPlaneInvDist;
         this.sunriseR = sunriseR;
         this.sunriseG = sunriseG;
         this.sunriseB = sunriseB;
@@ -41,6 +52,21 @@ public final class ChunkShaderProgram {
         this.sunDirX = sunDirX;
         this.sunDirY = sunDirY;
         this.sunDirZ = sunDirZ;
+    }
+
+    public void setCelestialFogState(
+            float celestialAlpha,
+            float moonUMin, float moonVMin, float moonUMax, float moonVMax
+    ) {
+        this.celestialAlpha = celestialAlpha;
+        this.moonUMin = moonUMin;
+        this.moonVMin = moonVMin;
+        this.moonUMax = moonUMax;
+        this.moonVMax = moonVMax;
+    }
+
+    public boolean shouldBindCelestialTextures() {
+        return skyFogEnabled && celestialAlpha > 0.001f;
     }
 
     public void initialize() {
@@ -57,8 +83,9 @@ public final class ChunkShaderProgram {
         String baseFragSrc = GlShaderUtils.loadResource("/assets/aureum/shaders/chunk.frag");
 
         String packedVertSrc = GlShaderUtils.injectDefines(baseVertSrc, "#define PACK_FOG_IN_ALPHA");
-        String solidFragSrc = GlShaderUtils.injectDefines(baseFragSrc, "#define PACK_FOG_IN_ALPHA");
-        String cutoutFragSrc = GlShaderUtils.injectDefines(baseFragSrc, "#define PACK_FOG_IN_ALPHA\n#define ALPHA_CUTOUT");
+        String solidFragSrc = GlShaderUtils.injectSkyFogDefines(baseFragSrc, FogStateController.SKY_FOG_BLEND_END, "#define PACK_FOG_IN_ALPHA");
+        String cutoutFragSrc = GlShaderUtils.injectSkyFogDefines(baseFragSrc, FogStateController.SKY_FOG_BLEND_END, "#define PACK_FOG_IN_ALPHA\n#define ALPHA_CUTOUT");
+        String translucentFragSrc = GlShaderUtils.injectSkyFogDefines(baseFragSrc, FogStateController.SKY_FOG_BLEND_END, null);
 
         ProgramVariant nextSolidFast = null;
         ProgramVariant nextCutoutFast = null;
@@ -69,7 +96,7 @@ public final class ChunkShaderProgram {
         try {
             nextSolidFast = linkVariant(packedVertSrc, solidFragSrc, false, hasLightVolume);
             nextCutoutFast = linkVariant(packedVertSrc, cutoutFragSrc, true, hasLightVolume);
-            nextTranslucentFast = linkVariant(baseVertSrc, baseFragSrc, false, hasLightVolume);
+            nextTranslucentFast = linkVariant(baseVertSrc, translucentFragSrc, false, hasLightVolume);
 
             EngineConfig.DynamicLightMode effectiveMode = lightMode != null ? lightMode : EngineConfig.DynamicLightMode.FAST;
             if (effectiveMode == EngineConfig.DynamicLightMode.OFF) {
@@ -81,7 +108,7 @@ public final class ChunkShaderProgram {
                 String translucentLitVertSrc = GlShaderUtils.injectDefines(baseVertSrc, "#define DYNAMIC_LIGHTS_VERTEX");
                 nextSolidLit = linkVariant(packedLitVertSrc, solidFragSrc, false, hasLightVolume);
                 nextCutoutLit = linkVariant(packedLitVertSrc, cutoutFragSrc, true, hasLightVolume);
-                nextTranslucentLit = linkVariant(translucentLitVertSrc, baseFragSrc, false, hasLightVolume);
+                nextTranslucentLit = linkVariant(translucentLitVertSrc, translucentFragSrc, false, hasLightVolume);
             }
         } catch (RuntimeException e) {
             deleteVariants(nextSolidFast, nextCutoutFast, nextTranslucentFast, nextSolidLit, nextCutoutLit, nextTranslucentLit);
@@ -212,16 +239,28 @@ public final class ChunkShaderProgram {
             variant.lastFogEnd = fogEnd;
             variant.lastFogDensity = fogDensity;
         }
+        int customFogInt = customFogEnabled ? 1 : 0;
+        if (variant.uCustomFogEnabled >= 0 && variant.lastCustomFogEnabled != customFogInt) {
+            GL20.glUniform1i(variant.uCustomFogEnabled, customFogInt);
+            variant.lastCustomFogEnabled = customFogInt;
+        }
         int skyEnabledInt = skyFogEnabled ? 1 : 0;
         if (variant.uSkyFogEnabled >= 0 && (variant.lastSkyFogEnabled != skyEnabledInt
                 || (skyFogEnabled && (variant.lastSkyR != skyR || variant.lastSkyG != skyG || variant.lastSkyB != skyB
+                || variant.lastSkyPlaneInvDist != skyPlaneInvDist
                 || variant.lastSunriseR != sunriseR || variant.lastSunriseG != sunriseG
                 || variant.lastSunriseB != sunriseB || variant.lastSunriseA != sunriseA
-                || variant.lastSunDirX != sunDirX || variant.lastSunDirY != sunDirY || variant.lastSunDirZ != sunDirZ)))) {
+                || variant.lastSunDirX != sunDirX || variant.lastSunDirY != sunDirY || variant.lastSunDirZ != sunDirZ
+                || variant.lastCelestialAlpha != celestialAlpha
+                || variant.lastMoonUMin != moonUMin || variant.lastMoonVMin != moonVMin
+                || variant.lastMoonUMax != moonUMax || variant.lastMoonVMax != moonVMax)))) {
             GL20.glUniform1i(variant.uSkyFogEnabled, skyEnabledInt);
             if (skyFogEnabled) {
                 if (variant.uSkyColor >= 0) {
                     GL20.glUniform3f(variant.uSkyColor, skyR, skyG, skyB);
+                }
+                if (variant.uSkyPlaneInvDist >= 0) {
+                    GL20.glUniform1f(variant.uSkyPlaneInvDist, skyPlaneInvDist);
                 }
                 if (variant.uSunriseColor >= 0) {
                     GL20.glUniform4f(variant.uSunriseColor, sunriseR, sunriseG, sunriseB, sunriseA);
@@ -229,9 +268,16 @@ public final class ChunkShaderProgram {
                 if (variant.uSunDir >= 0) {
                     GL20.glUniform3f(variant.uSunDir, sunDirX, sunDirY, sunDirZ);
                 }
+                if (variant.uCelestialAlpha >= 0) {
+                    GL20.glUniform1f(variant.uCelestialAlpha, celestialAlpha);
+                }
+                if (variant.uMoonUvRect >= 0) {
+                    GL20.glUniform4f(variant.uMoonUvRect, moonUMin, moonVMin, moonUMax, moonVMax);
+                }
                 variant.lastSkyR = skyR;
                 variant.lastSkyG = skyG;
                 variant.lastSkyB = skyB;
+                variant.lastSkyPlaneInvDist = skyPlaneInvDist;
                 variant.lastSunriseR = sunriseR;
                 variant.lastSunriseG = sunriseG;
                 variant.lastSunriseB = sunriseB;
@@ -239,6 +285,14 @@ public final class ChunkShaderProgram {
                 variant.lastSunDirX = sunDirX;
                 variant.lastSunDirY = sunDirY;
                 variant.lastSunDirZ = sunDirZ;
+                variant.lastCelestialAlpha = celestialAlpha;
+                variant.lastMoonUMin = moonUMin;
+                variant.lastMoonVMin = moonVMin;
+                variant.lastMoonUMax = moonUMax;
+                variant.lastMoonVMax = moonVMax;
+            } else if (variant.uCelestialAlpha >= 0 && variant.lastCelestialAlpha != 0.0f) {
+                GL20.glUniform1f(variant.uCelestialAlpha, 0.0f);
+                variant.lastCelestialAlpha = 0.0f;
             }
             variant.lastSkyFogEnabled = skyEnabledInt;
         }
@@ -259,6 +313,8 @@ public final class ChunkShaderProgram {
 
         int uBlockAtlas = GL20.glGetUniformLocation(programId, "uBlockAtlas");
         int uLightmap = GL20.glGetUniformLocation(programId, "uLightmap");
+        int uSunTex = GL20.glGetUniformLocation(programId, "uSunTex");
+        int uMoonTex = GL20.glGetUniformLocation(programId, "uMoonTex");
         int uDynLightGrid = GL20.glGetUniformLocation(programId, "uDynLightGrid");
         int uOpacityGrid = GL20.glGetUniformLocation(programId, "uOpacityGrid");
         int uHasLightVolume = GL20.glGetUniformLocation(programId, "uHasLightVolume");
@@ -281,6 +337,12 @@ public final class ChunkShaderProgram {
             if (uOpacityGrid >= 0) {
                 GL20.glUniform1i(uOpacityGrid, GpuLightVolume.OPACITY_TEX_UNIT);
             }
+            if (uSunTex >= 0) {
+                GL20.glUniform1i(uSunTex, FogStateController.SUN_TEX_UNIT);
+            }
+            if (uMoonTex >= 0) {
+                GL20.glUniform1i(uMoonTex, FogStateController.MOON_TEX_UNIT);
+            }
             if (uHasLightVolume >= 0) {
                 GL20.glUniform1i(uHasLightVolume, hasLightVolume ? 1 : 0);
             }
@@ -302,10 +364,14 @@ public final class ChunkShaderProgram {
                 GL20.glGetUniformLocation(programId, "uFogScale"),
                 GL20.glGetUniformLocation(programId, "uFogBias"),
                 GL20.glGetUniformLocation(programId, "uFogDensity"),
+                GL20.glGetUniformLocation(programId, "uCustomFogEnabled"),
                 GL20.glGetUniformLocation(programId, "uSkyFogEnabled"),
                 GL20.glGetUniformLocation(programId, "uSkyColor"),
+                GL20.glGetUniformLocation(programId, "uSkyPlaneInvDist"),
                 GL20.glGetUniformLocation(programId, "uSunriseColor"),
-                GL20.glGetUniformLocation(programId, "uSunDir")
+                GL20.glGetUniformLocation(programId, "uSunDir"),
+                GL20.glGetUniformLocation(programId, "uCelestialAlpha"),
+                GL20.glGetUniformLocation(programId, "uMoonUvRect")
         );
     }
 
@@ -323,10 +389,14 @@ public final class ChunkShaderProgram {
         final int uFogScale;
         final int uFogBias;
         final int uFogDensity;
+        final int uCustomFogEnabled;
         final int uSkyFogEnabled;
         final int uSkyColor;
+        final int uSkyPlaneInvDist;
         final int uSunriseColor;
         final int uSunDir;
+        final int uCelestialAlpha;
+        final int uMoonUvRect;
 
         long lastCameraFrame = -1L;
         final float[] lastMvp = new float[16];
@@ -336,10 +406,14 @@ public final class ChunkShaderProgram {
         int lastFogMode = -1;
         float lastFogR = Float.NaN, lastFogG = Float.NaN, lastFogB = Float.NaN;
         float lastFogStart = Float.NaN, lastFogEnd = Float.NaN, lastFogDensity = Float.NaN;
+        int lastCustomFogEnabled = -1;
         int lastSkyFogEnabled = -1;
         float lastSkyR = Float.NaN, lastSkyG = Float.NaN, lastSkyB = Float.NaN;
+        float lastSkyPlaneInvDist = Float.NaN;
         float lastSunriseR = Float.NaN, lastSunriseG = Float.NaN, lastSunriseB = Float.NaN, lastSunriseA = Float.NaN;
         float lastSunDirX = Float.NaN, lastSunDirY = Float.NaN, lastSunDirZ = Float.NaN;
+        float lastCelestialAlpha = Float.NaN;
+        float lastMoonUMin = Float.NaN, lastMoonVMin = Float.NaN, lastMoonUMax = Float.NaN, lastMoonVMax = Float.NaN;
 
         ProgramVariant(
                 int programId,
@@ -355,10 +429,14 @@ public final class ChunkShaderProgram {
                 int uFogScale,
                 int uFogBias,
                 int uFogDensity,
+                int uCustomFogEnabled,
                 int uSkyFogEnabled,
                 int uSkyColor,
+                int uSkyPlaneInvDist,
                 int uSunriseColor,
-                int uSunDir
+                int uSunDir,
+                int uCelestialAlpha,
+                int uMoonUvRect
         ) {
             this.programId = programId;
             this.hasCutoff = hasCutoff;
@@ -373,10 +451,14 @@ public final class ChunkShaderProgram {
             this.uFogScale = uFogScale;
             this.uFogBias = uFogBias;
             this.uFogDensity = uFogDensity;
+            this.uCustomFogEnabled = uCustomFogEnabled;
             this.uSkyFogEnabled = uSkyFogEnabled;
             this.uSkyColor = uSkyColor;
+            this.uSkyPlaneInvDist = uSkyPlaneInvDist;
             this.uSunriseColor = uSunriseColor;
             this.uSunDir = uSunDir;
+            this.uCelestialAlpha = uCelestialAlpha;
+            this.uMoonUvRect = uMoonUvRect;
         }
     }
 }

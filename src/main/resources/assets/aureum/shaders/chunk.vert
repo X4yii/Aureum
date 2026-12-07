@@ -153,6 +153,7 @@ uniform int uFogMode;
 uniform float uFogScale;
 uniform float uFogBias;
 uniform float uFogDensity;
+uniform int uCustomFogEnabled;
 
 out vec2 vTexCoord;
 out vec2 vLightCoord;
@@ -193,11 +194,13 @@ void main() {
     if (uFogMode == 1) {
         float fogDist = length(relPos);
         float t = clamp(fogDist * uFogScale + uFogBias, 0.0, 1.0);
-        float s = smoothstep(0.0, 1.0, t);
-        if (uFogDensity > 0.0 && abs(uFogDensity - 1.0) > 1e-4) {
-            fogFactor = t >= 1.0 ? 0.0 : pow(max(1e-6, 1.0 - s), uFogDensity);
+        if (uCustomFogEnabled != 0) {
+            if (uFogDensity > 0.0 && abs(uFogDensity - 1.0) > 1e-4) {
+                t = pow(t, 1.0 / max(0.05, uFogDensity));
+            }
+            fogFactor = 1.0 - smoothstep(0.0, 1.0, t);
         } else {
-            fogFactor = 1.0 - s;
+            fogFactor = 1.0 - t;
         }
     } else if (uFogMode == 2) {
         float fogDist = max(length(relPos.xz), abs(relPos.y));

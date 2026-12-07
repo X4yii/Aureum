@@ -7,8 +7,11 @@ import org.lwjgl.opengl.GL43;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 public final class GlShaderUtils {
+    private static final String CELESTIAL_FOG_HELPER_PATH = "/assets/aureum/shaders/celestial_fog.glsl";
+
     private GlShaderUtils() {
     }
 
@@ -46,6 +49,19 @@ public final class GlShaderUtils {
         return preamble.toString();
     }
 
+    public static String injectSkyFogDefines(String source, float skyBlendEnd, String extraDefines) {
+        float safeEnd = Float.isFinite(skyBlendEnd) && skyBlendEnd > 0.0f ? skyBlendEnd : 0.35f;
+        String formatted = safeEnd >= 0.0001f && safeEnd < 1000000.0f
+                ? String.format(Locale.ROOT, "%.4f", safeEnd)
+                : Float.toString(safeEnd);
+        String celestialHelper = loadResource(CELESTIAL_FOG_HELPER_PATH);
+        String skyDefine = "#define SKY_FOG_BLEND_END " + formatted;
+        String combined = (extraDefines == null || extraDefines.isEmpty())
+                ? skyDefine + "\n" + celestialHelper
+                : skyDefine + "\n" + extraDefines + "\n" + celestialHelper;
+        return injectDefines(source, combined);
+    }
+
     public static int compileShader(int type, String src) {
         int id = GL20.glCreateShader(type);
         GL20.glShaderSource(id, src);
@@ -53,7 +69,7 @@ public final class GlShaderUtils {
         if (GL20.glGetShaderi(id, GL20.GL_COMPILE_STATUS) == GL11.GL_FALSE) {
             String log = GL20.glGetShaderInfoLog(id);
             GL20.glDeleteShader(id);
-            throw new IllegalStateException("Failed to compile Aureum shader (" + type + "): " + log);
+            throw new IllegalStateException("Failed to compile shader (" + type + "): " + log);
         }
         return id;
     }
@@ -78,7 +94,7 @@ public final class GlShaderUtils {
             GL20.glDeleteShader(vert);
             GL20.glDeleteShader(frag);
             GL20.glDeleteProgram(programId);
-            throw new IllegalStateException("Failed to link Aureum shader program: " + log);
+            throw new IllegalStateException("Failed to link shader program: " + log);
         }
 
         GL20.glDeleteShader(vert);
@@ -96,7 +112,7 @@ public final class GlShaderUtils {
             String log = GL20.glGetProgramInfoLog(programId);
             GL20.glDeleteShader(comp);
             GL20.glDeleteProgram(programId);
-            throw new IllegalStateException("Failed to link Aureum compute program: " + log);
+            throw new IllegalStateException("Failed to link compute program: " + log);
         }
 
         GL20.glDeleteShader(comp);

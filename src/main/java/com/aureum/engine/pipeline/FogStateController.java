@@ -9,21 +9,32 @@ import net.minecraft.block.material.Material;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.client.renderer.texture.ITextureObject;
+import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.entity.Entity;
 import net.minecraft.init.MobEffects;
+import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.EnumSkyBlock;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL13;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 
 public final class FogStateController {
+    public static final float SKY_FOG_BLEND_END = 0.35f;
+    public static final int SUN_TEX_UNIT = 4;
+    public static final int MOON_TEX_UNIT = 5;
+    private static final ResourceLocation SUN_TEXTURES = new ResourceLocation("textures/environment/sun.png");
+    private static final ResourceLocation MOON_PHASES_TEXTURES = new ResourceLocation("textures/environment/moon_phases.png");
+
     private final FloatBuffer fogColorBuf = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder()).asFloatBuffer();
     private final BlockPos.MutableBlockPos fogSamplePos = new BlockPos.MutableBlockPos();
     private final float[] sunDirScratch = new float[3];
+    private final float[] moonUvScratch = new float[4];
 
     public static void computeSunDirection(float celestialAngle, float[] out3) {
         double rad = celestialAngle * (Math.PI * 2.0);
@@ -35,6 +46,134 @@ public final class FogStateController {
     public static float computeSkyMixWeight(int renderDistanceChunks) {
         float ratio = 0.25f + 0.75f * Math.max(1, renderDistanceChunks) / 32.0f;
         return 1.0f - (float) Math.pow(Math.min(1.0f, ratio), 0.25);
+    }
+
+    public static float computeSkyPlaneInvDist(int renderDistanceChunks) {
+        float farPlane = Math.max(16.0f, renderDistanceChunks * 16.0f);
+        return 16.0f / farPlane;
+    }
+
+    public static float evaluateSkyPlaneMix(float dirY, float skyPlaneInvDist) {
+        if (!Float.isFinite(dirY) || !Float.isFinite(skyPlaneInvDist) || dirY <= 1e-4f) {
+            return 0.0f;
+        }
+        float mix = 1.0f - Math.max(0.0f, skyPlaneInvDist) / dirY;
+        return Math.max(0.0f, Math.min(1.0f, mix));
+    }
+
+    public static float evaluateFarSkyBlendWeight(float fogFactor) {
+        if (!Float.isFinite(fogFactor) || fogFactor >= SKY_FOG_BLEND_END) {
+            return 0.0f;
+        }
+        if (fogFactor <= 0.0f) {
+            return 1.0f;
+        }
+        float t = fogFactor / SKY_FOG_BLEND_END;
+        float smooth = t * t * (3.0f - 2.0f * t);
+        return 1.0f - smooth;
+    }
+
+    public static float evaluateAnalyticalSunriseAlpha(
+            float dirX,
+            float dirY,
+            float dirZ,
+            float sunDirX,
+            float sunriseAlpha
+    ) {
+        if (!Float.isFinite(dirX) || !Float.isFinite(dirY) || !Float.isFinite(dirZ)
+                || !Float.isFinite(sunDirX) || !Float.isFinite(sunriseAlpha) || sunriseAlpha <= 0.001f) {
+            return 0.0f;
+        }
+        double a = sunriseAlpha;
+        double sunX = sunDirX < 0.0f ? -1.0 : 1.0;
+        double num = a * (sunX * dirX) - 3.0 * dirY;
+        if (num <= 0.0) {
+            return 0.0f;
+        }
+        double k = Math.hypot(3.0 * dirY, a * (double) dirZ);
+        double denom = num + (5.0 / 6.0) * k;
+        if (denom <= 0.0) {
+            return 0.0f;
+        }
+        double alpha = (num / denom) * a;
+        return (float) Math.max(0.0, Math.min(1.0, alpha));
+    }
+
+    public static void computeMoonPhaseUvRect(int moonPhase, float[] out4) {
+        if (out4 == null || out4.length < 4) {
+            return;
+        }
+        int phase = Math.floorMod(moonPhase, 8);
+        int col = phase & 3;
+        int row = (phase >>> 2) & 1;
+        out4[0] = col / 4.0f;
+        out4[1] = row / 2.0f;
+        out4[2] = (col + 1) / 4.0f;
+        out4[3] = (row + 1) / 2.0f;
+    }
+
+    public static float computeCelestialAlpha(
+            float rainStrength,
+            float caveFogFactor,
+            boolean customFogEnabled,
+            boolean skyFogEnabled,
+            boolean customColormapApplied,
+            boolean hasCustomSkyRenderer
+    ) {
+        if (!customFogEnabled || !skyFogEnabled || customColormapApplied || hasCustomSkyRenderer) {
+            return 0.0f;
+        }
+        if (!Float.isFinite(caveFogFactor) || caveFogFactor >= 0.85f) {
+            return 0.0f;
+        }
+        float safeRain = Float.isFinite(rainStrength) ? Math.max(0.0f, Math.min(1.0f, rainStrength)) : 0.0f;
+        float safeCave = Math.max(0.0f, Math.min(1.0f, caveFogFactor));
+        return (1.0f - safeRain) * (1.0f - safeCave);
+    }
+
+    public static void bindCelestialTextures() {
+        Minecraft mc = Minecraft.getMinecraft();
+        TextureManager tm = mc != null ? mc.getTextureManager() : null;
+        if (tm == null) {
+            return;
+        }
+        try {
+            int sunTexId = resolveTextureId(tm, SUN_TEXTURES, SUN_TEX_UNIT);
+            int moonTexId = resolveTextureId(tm, MOON_PHASES_TEXTURES, MOON_TEX_UNIT);
+            bindTexture2D(GL13.GL_TEXTURE0 + SUN_TEX_UNIT, sunTexId);
+            bindTexture2D(GL13.GL_TEXTURE0 + MOON_TEX_UNIT, moonTexId);
+            setActiveTextureUnit(GL13.GL_TEXTURE0);
+        } catch (Throwable t) {
+            unbindCelestialTextures();
+            throw t;
+        }
+    }
+
+    public static void unbindCelestialTextures() {
+        bindTexture2D(GL13.GL_TEXTURE0 + SUN_TEX_UNIT, 0);
+        bindTexture2D(GL13.GL_TEXTURE0 + MOON_TEX_UNIT, 0);
+        setActiveTextureUnit(GL13.GL_TEXTURE0);
+    }
+
+    private static int resolveTextureId(TextureManager tm, ResourceLocation loc, int unitIndex) {
+        ITextureObject tex = tm.getTexture(loc);
+        if (tex == null) {
+            setActiveTextureUnit(GL13.GL_TEXTURE0 + unitIndex);
+            tm.bindTexture(loc);
+            tex = tm.getTexture(loc);
+        }
+        return tex != null ? tex.getGlTextureId() : 0;
+    }
+
+    private static void bindTexture2D(int unit, int texId) {
+        setActiveTextureUnit(unit);
+        GlStateManager.bindTexture(texId);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
+    }
+
+    private static void setActiveTextureUnit(int unit) {
+        GlStateManager.setActiveTexture(unit);
+        GL13.glActiveTexture(unit);
     }
 
     private float smoothCaveFogFactor = 0.0f;
@@ -50,10 +189,14 @@ public final class FogStateController {
     private int activeMode = 0;
     private float activeR, activeG, activeB;
     private float activeStart, activeEnd, activeDensity;
+    private boolean activeCustomFogEnabled = false;
     private boolean activeSkyFogEnabled = false;
     private float activeSkyR, activeSkyG, activeSkyB;
+    private float activeSkyPlaneInvDist = 0.0f;
     private float activeSunriseR, activeSunriseG, activeSunriseB, activeSunriseA;
     private float activeSunDirX, activeSunDirY = 1.0f, activeSunDirZ;
+    private float activeCelestialAlpha = 0.0f;
+    private float activeMoonUMin = 0.0f, activeMoonVMin = 0.0f, activeMoonUMax = 0.0f, activeMoonVMax = 0.0f;
 
     public void reset() {
         smoothCaveFogFactor = 0.0f;
@@ -65,6 +208,10 @@ public final class FogStateController {
         cachedSnowBiome = false;
         cachedCanPrecipitate = false;
         cachedTargetCave = 0.0f;
+        clearActiveFields();
+    }
+
+    private void clearActiveFields() {
         activeMode = 0;
         activeR = 0.0f;
         activeG = 0.0f;
@@ -72,10 +219,12 @@ public final class FogStateController {
         activeStart = 0.0f;
         activeEnd = 0.0f;
         activeDensity = 0.0f;
+        activeCustomFogEnabled = false;
         activeSkyFogEnabled = false;
         activeSkyR = 0.0f;
         activeSkyG = 0.0f;
         activeSkyB = 0.0f;
+        activeSkyPlaneInvDist = 0.0f;
         activeSunriseR = 0.0f;
         activeSunriseG = 0.0f;
         activeSunriseB = 0.0f;
@@ -83,15 +232,21 @@ public final class FogStateController {
         activeSunDirX = 0.0f;
         activeSunDirY = 1.0f;
         activeSunDirZ = 0.0f;
+        activeCelestialAlpha = 0.0f;
+        activeMoonUMin = 0.0f;
+        activeMoonVMin = 0.0f;
+        activeMoonUMax = 0.0f;
+        activeMoonVMax = 0.0f;
     }
 
     public void captureAndApply(WorldClient world, CameraState realCamera, ChunkRenderBackend backend, float partialTicks) {
         if (!FogStateMirror.isEnabled()) {
-            activeMode = 0;
-            activeSkyFogEnabled = false;
+            clearActiveFields();
             if (backend != null) {
                 backend.setFogState(0, 0f, 0f, 0f, 0f, 0f, 0f);
-                backend.setSkyFogState(false, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f);
+                backend.setCustomFogEnabled(false);
+                backend.setSkyFogState(false, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f);
+                backend.setCelestialFogState(0f, 0f, 0f, 0f, 0f);
             }
             return;
         }
@@ -118,7 +273,8 @@ public final class FogStateController {
         lastUpdateNs = now;
 
         EngineConfig cfg = AureumMod.getConfig();
-        boolean customFogApplied = false;
+        boolean customFogEnabled = cfg != null && cfg.enableCustomFog;
+        boolean customColormapApplied = false;
         boolean inWater = false;
         boolean inLava = false;
         if (world != null && realCamera != null) {
@@ -129,7 +285,7 @@ public final class FogStateController {
             Material camMat = world.getBlockState(fogSamplePos).getMaterial();
             inWater = camMat == Material.WATER;
             inLava = camMat == Material.LAVA;
-            if (cfg.enableCustomColormaps && CustomColormapManager.getInstance().hasFogColormaps()) {
+            if (cfg != null && cfg.enableCustomColormaps && CustomColormapManager.getInstance().hasFogColormaps()) {
                 int customFogRgb = CustomColormapManager.getInstance().resolveFogColor(
                         world.provider.getDimension(),
                         world.getBiome(fogSamplePos),
@@ -154,85 +310,25 @@ public final class FogStateController {
                     r = cr;
                     g = cg;
                     b = cb;
-                    customFogApplied = true;
+                    customColormapApplied = true;
                 }
             }
         }
 
-        boolean skyFogEnabled = false;
-        float skyR = r, skyG = g, skyB = b;
+        boolean useAnalyticalSky = false;
+        float skyR = 0.0f, skyG = 0.0f, skyB = 0.0f;
+        float skyPlaneInvDist = 0.0f;
         float sunriseR = 0.0f, sunriseG = 0.0f, sunriseB = 0.0f, sunriseA = 0.0f;
         sunDirScratch[0] = 0.0f;
         sunDirScratch[1] = 1.0f;
         sunDirScratch[2] = 0.0f;
-        Minecraft mc = Minecraft.getMinecraft();
-        boolean blinded = mc != null && mc.player != null && mc.player.isPotionActive(MobEffects.BLINDNESS);
-        if (mode == 1 && mc != null && world != null && realCamera != null && world.provider.hasSkyLight() && !inWater && !inLava && !blinded) {
-            Entity viewEntity = mc.getRenderViewEntity();
-            if (viewEntity == null) {
-                viewEntity = mc.player;
-            }
-            Vec3d skyVec = viewEntity != null ? world.getSkyColor(viewEntity, partialTicks) : world.getFogColor(partialTicks);
-            skyR = (float) skyVec.x;
-            skyG = (float) skyVec.y;
-            skyB = (float) skyVec.z;
+        moonUvScratch[0] = 0.0f;
+        moonUvScratch[1] = 0.0f;
+        moonUvScratch[2] = 0.0f;
+        moonUvScratch[3] = 0.0f;
+        float celestialAlpha = 0.0f;
 
-            if (!customFogApplied) {
-                Vec3d fogVec = world.getFogColor(partialTicks);
-                float skyWeight = computeSkyMixWeight(mc.gameSettings.renderDistanceChunks);
-                float baseR = (float) fogVec.x + (skyR - (float) fogVec.x) * skyWeight;
-                float baseG = (float) fogVec.y + (skyG - (float) fogVec.y) * skyWeight;
-                float baseB = (float) fogVec.z + (skyB - (float) fogVec.z) * skyWeight;
-
-                float rainStrength = world.getRainStrength(partialTicks);
-                if (rainStrength > 0.0f) {
-                    float f1 = 1.0f - rainStrength * 0.5f;
-                    float f2 = 1.0f - rainStrength * 0.4f;
-                    baseR *= f1;
-                    baseG *= f1;
-                    baseB *= f2;
-                }
-                float thunderStrength = world.getThunderStrength(partialTicks);
-                if (thunderStrength > 0.0f) {
-                    float f1 = 1.0f - thunderStrength * 0.5f;
-                    baseR *= f1;
-                    baseG *= f1;
-                    baseB *= f1;
-                }
-                if (viewEntity != null) {
-                    double voidFactor = (viewEntity.lastTickPosY + (viewEntity.posY - viewEntity.lastTickPosY) * partialTicks)
-                            * world.provider.getVoidFogYFactor();
-                    if (voidFactor < 1.0) {
-                        if (voidFactor < 0.0) {
-                            voidFactor = 0.0;
-                        }
-                        voidFactor *= voidFactor;
-                        float vf = (float) voidFactor;
-                        baseR *= vf;
-                        baseG *= vf;
-                        baseB *= vf;
-                        skyR *= vf;
-                        skyG *= vf;
-                        skyB *= vf;
-                    }
-                }
-                r = baseR;
-                g = baseG;
-                b = baseB;
-            }
-
-            float celestialAngle = world.getCelestialAngle(partialTicks);
-            computeSunDirection(celestialAngle, sunDirScratch);
-            float[] sunrise = world.provider.calcSunriseSunsetColors(celestialAngle, partialTicks);
-            if (sunrise != null && sunrise.length >= 4 && sunrise[3] > 0.001f) {
-                sunriseR = sunrise[0];
-                sunriseG = sunrise[1];
-                sunriseB = sunrise[2];
-                sunriseA = sunrise[3];
-            }
-            skyFogEnabled = true;
-        }
-        if (cfg.enableCustomFog) {
+        if (customFogEnabled) {
             if (mode == 1) {
                 if (cfg.fogStartChunks > 0) {
                     float customStart = cfg.fogStartChunks * 16.0f;
@@ -243,8 +339,8 @@ public final class FogStateController {
                 fogDensity *= cfg.fogDensity;
             }
 
+            float rain = world != null ? Math.max(0.0f, Math.min(1.0f, world.getRainStrength(partialTicks))) : 0.0f;
             if (cfg.enableAtmosphericFog && world != null && realCamera != null) {
-                float rain = world.getRainStrength(partialTicks);
                 int camX = (int) Math.floor(realCamera.x());
                 int camY = Math.max(0, Math.min(255, (int) Math.floor(realCamera.y())));
                 int camZ = (int) Math.floor(realCamera.z());
@@ -273,14 +369,14 @@ public final class FogStateController {
                     }
                     if (cachedCanPrecipitate) {
                         boolean snowBiome = cachedSnowBiome;
-                        float endScale = snowBiome ? (1.0f - 0.38f * rain) : (1.0f - 0.28f * rain);
-                        float startScale = snowBiome ? (1.0f - 0.50f * rain) : (1.0f - 0.40f * rain);
+                        float endScale = snowBiome ? (1.0f - 0.30f * rain) : (1.0f - 0.22f * rain);
+                        float startScale = snowBiome ? (1.0f - 0.38f * rain) : (1.0f - 0.30f * rain);
                         if (mode == 1) {
-                            fogEnd *= endScale;
-                            fogStart = Math.min(fogEnd - 4.0f, fogStart * startScale);
-                            fogDensity *= (1.0f + 0.25f * rain);
+                            fogEnd = Math.max(8.0f, fogEnd * endScale);
+                            fogStart = Math.max(0.0f, Math.min(fogEnd - 4.0f, fogStart * startScale));
+                            fogDensity *= (1.0f + 0.12f * rain);
                         } else {
-                            fogDensity *= (1.0f + 0.45f * rain);
+                            fogDensity *= (1.0f + 0.25f * rain);
                         }
                     }
                 }
@@ -314,15 +410,60 @@ public final class FogStateController {
                     r *= dimTint;
                     g *= dimTint;
                     b *= dimTint;
-                    skyR *= dimTint;
-                    skyG *= dimTint;
-                    skyB *= dimTint;
-                    sunriseA *= (1.0f - smoothCaveFogFactor);
+                }
+            } else {
+                smoothCaveFogFactor = 0.0f;
+                cachedRainStrength = rain;
+                cachedTargetCave = 0.0f;
+            }
+
+            Minecraft mc = Minecraft.getMinecraft();
+            boolean blinded = mc != null && mc.player != null && mc.player.isPotionActive(MobEffects.BLINDNESS);
+            boolean canSampleSky = mode == 1 && mc != null && world != null && realCamera != null
+                    && world.provider.hasSkyLight() && !inWater && !inLava && !blinded
+                    && !customColormapApplied && smoothCaveFogFactor < 0.85f;
+            if (canSampleSky) {
+                Entity viewEntity = mc.getRenderViewEntity();
+                if (viewEntity == null) {
+                    viewEntity = mc.player;
+                }
+                Vec3d skyVec = viewEntity != null ? world.getSkyColor(viewEntity, partialTicks) : world.getFogColor(partialTicks);
+                float dimTint = 1.0f - 0.22f * smoothCaveFogFactor;
+                skyR = (float) skyVec.x * dimTint;
+                skyG = (float) skyVec.y * dimTint;
+                skyB = (float) skyVec.z * dimTint;
+                int renderDistChunks = mc.gameSettings != null ? mc.gameSettings.renderDistanceChunks : 8;
+                skyPlaneInvDist = computeSkyPlaneInvDist(renderDistChunks);
+
+                float celestialAngle = world.getCelestialAngle(partialTicks);
+                computeSunDirection(celestialAngle, sunDirScratch);
+                float[] sunrise = world.provider.calcSunriseSunsetColors(celestialAngle, partialTicks);
+                if (sunrise != null && sunrise.length >= 4 && sunrise[3] > 0.001f) {
+                    sunriseR = sunrise[0];
+                    sunriseG = sunrise[1];
+                    sunriseB = sunrise[2];
+                    sunriseA = sunrise[3] * (1.0f - smoothCaveFogFactor);
+                }
+                boolean hasCustomSkyRenderer = world.provider.getSkyRenderer() != null;
+                useAnalyticalSky = true;
+                celestialAlpha = computeCelestialAlpha(
+                        rain,
+                        smoothCaveFogFactor,
+                        true,
+                        true,
+                        false,
+                        hasCustomSkyRenderer
+                );
+                if (celestialAlpha > 0.001f) {
+                    computeMoonPhaseUvRect(world.getMoonPhase(), moonUvScratch);
                 }
             }
+        } else {
+            smoothCaveFogFactor = 0.0f;
+            cachedRainStrength = -1.0f;
+            cachedTargetCave = 0.0f;
         }
 
-        boolean useAnalyticalSky = skyFogEnabled && !customFogApplied && smoothCaveFogFactor < 0.85f;
         activeMode = mode;
         activeR = r;
         activeG = g;
@@ -330,10 +471,12 @@ public final class FogStateController {
         activeStart = fogStart;
         activeEnd = fogEnd;
         activeDensity = fogDensity;
+        activeCustomFogEnabled = customFogEnabled;
         activeSkyFogEnabled = useAnalyticalSky;
         activeSkyR = skyR;
         activeSkyG = skyG;
         activeSkyB = skyB;
+        activeSkyPlaneInvDist = skyPlaneInvDist;
         activeSunriseR = sunriseR;
         activeSunriseG = sunriseG;
         activeSunriseB = sunriseB;
@@ -341,6 +484,11 @@ public final class FogStateController {
         activeSunDirX = sunDirScratch[0];
         activeSunDirY = sunDirScratch[1];
         activeSunDirZ = sunDirScratch[2];
+        activeCelestialAlpha = celestialAlpha;
+        activeMoonUMin = moonUvScratch[0];
+        activeMoonVMin = moonUvScratch[1];
+        activeMoonUMax = moonUvScratch[2];
+        activeMoonVMax = moonUvScratch[3];
 
         boolean modified = Math.abs(r - origR) > 1e-4f
                 || Math.abs(g - origG) > 1e-4f
@@ -363,11 +511,17 @@ public final class FogStateController {
 
         if (backend != null) {
             backend.setFogState(mode, r, g, b, fogStart, fogEnd, fogDensity);
+            backend.setCustomFogEnabled(customFogEnabled);
             backend.setSkyFogState(
                     useAnalyticalSky,
                     skyR, skyG, skyB,
+                    skyPlaneInvDist,
                     sunriseR, sunriseG, sunriseB, sunriseA,
                     sunDirScratch[0], sunDirScratch[1], sunDirScratch[2]
+            );
+            backend.setCelestialFogState(
+                    celestialAlpha,
+                    moonUvScratch[0], moonUvScratch[1], moonUvScratch[2], moonUvScratch[3]
             );
         }
     }
@@ -400,6 +554,10 @@ public final class FogStateController {
         return activeDensity;
     }
 
+    public boolean isActiveCustomFogEnabled() {
+        return activeCustomFogEnabled;
+    }
+
     public boolean isActiveSkyFogEnabled() {
         return activeSkyFogEnabled;
     }
@@ -414,6 +572,10 @@ public final class FogStateController {
 
     public float getActiveSkyB() {
         return activeSkyB;
+    }
+
+    public float getActiveSkyPlaneInvDist() {
+        return activeSkyPlaneInvDist;
     }
 
     public float getActiveSunriseR() {
@@ -442,5 +604,25 @@ public final class FogStateController {
 
     public float getActiveSunDirZ() {
         return activeSunDirZ;
+    }
+
+    public float getActiveCelestialAlpha() {
+        return activeCelestialAlpha;
+    }
+
+    public float getActiveMoonUMin() {
+        return activeMoonUMin;
+    }
+
+    public float getActiveMoonVMin() {
+        return activeMoonVMin;
+    }
+
+    public float getActiveMoonUMax() {
+        return activeMoonUMax;
+    }
+
+    public float getActiveMoonVMax() {
+        return activeMoonVMax;
     }
 }

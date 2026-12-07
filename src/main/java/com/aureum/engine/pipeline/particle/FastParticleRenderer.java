@@ -90,13 +90,19 @@ public final class FastParticleRenderer {
     private int uFogStart = -1;
     private int uFogEnd = -1;
     private int uFogDensity = -1;
+    private int uCustomFogEnabled = -1;
     private int uFogColor = -1;
     private int uSkyFogEnabled = -1;
     private int uSkyColor = -1;
+    private int uSkyPlaneInvDist = -1;
     private int uSunriseColor = -1;
     private int uSunDir = -1;
+    private int uCelestialAlpha = -1;
+    private int uMoonUvRect = -1;
     private int uAtlas = -1;
     private int uLightmap = -1;
+    private int uSunTex = -1;
+    private int uMoonTex = -1;
 
     private final float[] mvp = new float[16];
     private float layerRotX, layerRotZ, layerRotYZ, layerRotXY, layerRotXZ;
@@ -106,10 +112,14 @@ public final class FastParticleRenderer {
     private int cachedFogMode = -1;
     private float cachedFogR = Float.NaN, cachedFogG = Float.NaN, cachedFogB = Float.NaN;
     private float cachedFogStart = Float.NaN, cachedFogEnd = Float.NaN, cachedFogDensity = Float.NaN;
+    private int cachedCustomFogEnabled = -1;
     private int cachedSkyFogEnabled = -1;
     private float cachedSkyR = Float.NaN, cachedSkyG = Float.NaN, cachedSkyB = Float.NaN;
+    private float cachedSkyPlaneInvDist = Float.NaN;
     private float cachedSunriseR = Float.NaN, cachedSunriseG = Float.NaN, cachedSunriseB = Float.NaN, cachedSunriseA = Float.NaN;
     private float cachedSunDirX = Float.NaN, cachedSunDirY = Float.NaN, cachedSunDirZ = Float.NaN;
+    private float cachedCelestialAlpha = Float.NaN;
+    private float cachedMoonUMin = Float.NaN, cachedMoonVMin = Float.NaN, cachedMoonUMax = Float.NaN, cachedMoonVMax = Float.NaN;
     private int cachedHasDynLights = -1;
     private int cachedSmoothLight = -1;
 
@@ -323,12 +333,20 @@ public final class FastParticleRenderer {
         Minecraft mc = Minecraft.getMinecraft();
         try (GLStateTracker.Scope ignored = GLStateTracker.pushMdiState()) {
             boolean dynLightsBound = false;
+            boolean celestialBound = false;
             try {
                 boolean hasActiveLights = renderer.getActiveDynamicLightCount() > 0
                         && AureumMod.getConfig().dynamicLightMode != com.aureum.config.EngineConfig.DynamicLightMode.OFF;
                 dynLightsBound = hasActiveLights && renderer.bindDynamicLightsUbo();
                 if (dynLightsBound) {
                     renderer.bindDynamicLightVolume();
+                }
+
+                FogStateController fog = renderer.getFogController();
+                boolean bindCelestial = fog.isActiveSkyFogEnabled() && fog.getActiveCelestialAlpha() > 0.001f;
+                if (bindCelestial) {
+                    FogStateController.bindCelestialTextures();
+                    celestialBound = true;
                 }
 
                 GL20.glUseProgram(programId);
@@ -378,7 +396,6 @@ public final class FastParticleRenderer {
                         }
                     }
 
-                    FogStateController fog = renderer.getFogController();
                     int fogMode = fog.getActiveMode();
                     float fR = fog.getActiveR();
                     float fG = fog.getActiveG();
@@ -403,10 +420,16 @@ public final class FastParticleRenderer {
                         cachedFogEnd = fE;
                         cachedFogDensity = fD;
                     }
+                    int customFogInt = fog.isActiveCustomFogEnabled() ? 1 : 0;
+                    if (uCustomFogEnabled >= 0 && customFogInt != cachedCustomFogEnabled) {
+                        GL20.glUniform1i(uCustomFogEnabled, customFogInt);
+                        cachedCustomFogEnabled = customFogInt;
+                    }
                     int skyEnabled = fog.isActiveSkyFogEnabled() ? 1 : 0;
                     float skyR = fog.getActiveSkyR();
                     float skyG = fog.getActiveSkyG();
                     float skyB = fog.getActiveSkyB();
+                    float skyPlaneInvDist = fog.getActiveSkyPlaneInvDist();
                     float sunR = fog.getActiveSunriseR();
                     float sunG = fog.getActiveSunriseG();
                     float sunB = fog.getActiveSunriseB();
@@ -414,14 +437,26 @@ public final class FastParticleRenderer {
                     float sunX = fog.getActiveSunDirX();
                     float sunY = fog.getActiveSunDirY();
                     float sunZ = fog.getActiveSunDirZ();
+                    float celAlpha = fog.getActiveCelestialAlpha();
+                    float moonUMin = fog.getActiveMoonUMin();
+                    float moonVMin = fog.getActiveMoonVMin();
+                    float moonUMax = fog.getActiveMoonUMax();
+                    float moonVMax = fog.getActiveMoonVMax();
                     if (uSkyFogEnabled >= 0 && (skyEnabled != cachedSkyFogEnabled
                             || (skyEnabled != 0 && (skyR != cachedSkyR || skyG != cachedSkyG || skyB != cachedSkyB
+                            || skyPlaneInvDist != cachedSkyPlaneInvDist
                             || sunR != cachedSunriseR || sunG != cachedSunriseG || sunB != cachedSunriseB || sunA != cachedSunriseA
-                            || sunX != cachedSunDirX || sunY != cachedSunDirY || sunZ != cachedSunDirZ)))) {
+                            || sunX != cachedSunDirX || sunY != cachedSunDirY || sunZ != cachedSunDirZ
+                            || celAlpha != cachedCelestialAlpha
+                            || moonUMin != cachedMoonUMin || moonVMin != cachedMoonVMin
+                            || moonUMax != cachedMoonUMax || moonVMax != cachedMoonVMax)))) {
                         GL20.glUniform1i(uSkyFogEnabled, skyEnabled);
                         if (skyEnabled != 0) {
                             if (uSkyColor >= 0) {
                                 GL20.glUniform3f(uSkyColor, skyR, skyG, skyB);
+                            }
+                            if (uSkyPlaneInvDist >= 0) {
+                                GL20.glUniform1f(uSkyPlaneInvDist, skyPlaneInvDist);
                             }
                             if (uSunriseColor >= 0) {
                                 GL20.glUniform4f(uSunriseColor, sunR, sunG, sunB, sunA);
@@ -429,9 +464,16 @@ public final class FastParticleRenderer {
                             if (uSunDir >= 0) {
                                 GL20.glUniform3f(uSunDir, sunX, sunY, sunZ);
                             }
+                            if (uCelestialAlpha >= 0) {
+                                GL20.glUniform1f(uCelestialAlpha, celAlpha);
+                            }
+                            if (uMoonUvRect >= 0) {
+                                GL20.glUniform4f(uMoonUvRect, moonUMin, moonVMin, moonUMax, moonVMax);
+                            }
                             cachedSkyR = skyR;
                             cachedSkyG = skyG;
                             cachedSkyB = skyB;
+                            cachedSkyPlaneInvDist = skyPlaneInvDist;
                             cachedSunriseR = sunR;
                             cachedSunriseG = sunG;
                             cachedSunriseB = sunB;
@@ -439,6 +481,14 @@ public final class FastParticleRenderer {
                             cachedSunDirX = sunX;
                             cachedSunDirY = sunY;
                             cachedSunDirZ = sunZ;
+                            cachedCelestialAlpha = celAlpha;
+                            cachedMoonUMin = moonUMin;
+                            cachedMoonVMin = moonVMin;
+                            cachedMoonUMax = moonUMax;
+                            cachedMoonVMax = moonVMax;
+                        } else if (uCelestialAlpha >= 0 && cachedCelestialAlpha != 0.0f) {
+                            GL20.glUniform1f(uCelestialAlpha, 0.0f);
+                            cachedCelestialAlpha = 0.0f;
                         }
                         cachedSkyFogEnabled = skyEnabled;
                     }
@@ -451,6 +501,9 @@ public final class FastParticleRenderer {
                 GL30.glBindVertexArray(vaoId);
                 GL42.glDrawElementsInstancedBaseInstance(GL11.GL_TRIANGLES, 6, GL11.GL_UNSIGNED_INT, 0L, count, baseInstance);
             } finally {
+                if (celestialBound) {
+                    FogStateController.unbindCelestialTextures();
+                }
                 if (dynLightsBound) {
                     renderer.unbindDynamicLightVolume();
                     renderer.unbindDynamicLightsUbo();
@@ -471,7 +524,11 @@ public final class FastParticleRenderer {
     private void initializeGl() {
         try {
             String vert = GlShaderUtils.loadResource("/assets/aureum/shaders/particle.vert");
-            String frag = GlShaderUtils.loadResource("/assets/aureum/shaders/particle.frag");
+            String frag = GlShaderUtils.injectSkyFogDefines(
+                    GlShaderUtils.loadResource("/assets/aureum/shaders/particle.frag"),
+                    FogStateController.SKY_FOG_BLEND_END,
+                    null
+            );
             programId = GlShaderUtils.linkProgram(vert, frag);
 
             uModelViewProj = GL20.glGetUniformLocation(programId, "uModelViewProj");
@@ -492,13 +549,19 @@ public final class FastParticleRenderer {
             uFogStart = GL20.glGetUniformLocation(programId, "uFogStart");
             uFogEnd = GL20.glGetUniformLocation(programId, "uFogEnd");
             uFogDensity = GL20.glGetUniformLocation(programId, "uFogDensity");
+            uCustomFogEnabled = GL20.glGetUniformLocation(programId, "uCustomFogEnabled");
             uFogColor = GL20.glGetUniformLocation(programId, "uFogColor");
             uSkyFogEnabled = GL20.glGetUniformLocation(programId, "uSkyFogEnabled");
             uSkyColor = GL20.glGetUniformLocation(programId, "uSkyColor");
+            uSkyPlaneInvDist = GL20.glGetUniformLocation(programId, "uSkyPlaneInvDist");
             uSunriseColor = GL20.glGetUniformLocation(programId, "uSunriseColor");
             uSunDir = GL20.glGetUniformLocation(programId, "uSunDir");
+            uCelestialAlpha = GL20.glGetUniformLocation(programId, "uCelestialAlpha");
+            uMoonUvRect = GL20.glGetUniformLocation(programId, "uMoonUvRect");
             uAtlas = GL20.glGetUniformLocation(programId, "uAtlas");
             uLightmap = GL20.glGetUniformLocation(programId, "uLightmap");
+            uSunTex = GL20.glGetUniformLocation(programId, "uSunTex");
+            uMoonTex = GL20.glGetUniformLocation(programId, "uMoonTex");
 
             GL20.glUseProgram(programId);
             if (uAtlas >= 0) {
@@ -512,6 +575,12 @@ public final class FastParticleRenderer {
             }
             if (uOpacityGrid >= 0) {
                 GL20.glUniform1i(uOpacityGrid, GpuLightVolume.OPACITY_TEX_UNIT);
+            }
+            if (uSunTex >= 0) {
+                GL20.glUniform1i(uSunTex, FogStateController.SUN_TEX_UNIT);
+            }
+            if (uMoonTex >= 0) {
+                GL20.glUniform1i(uMoonTex, FogStateController.MOON_TEX_UNIT);
             }
             GL20.glUseProgram(0);
 
@@ -577,7 +646,10 @@ public final class FastParticleRenderer {
         instanceCursor = 0;
         queuedCount = 0;
         cachedFogMode = -1;
+        cachedCustomFogEnabled = -1;
         cachedSkyFogEnabled = -1;
+        cachedSkyPlaneInvDist = Float.NaN;
+        cachedCelestialAlpha = Float.NaN;
         cachedHasDynLights = -1;
         cachedSmoothLight = -1;
     }
