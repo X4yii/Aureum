@@ -133,16 +133,9 @@ float evalVolumeDynLight(uint mask, vec3 worldRelBlock, vec3 normalFlagsXYZ, flo
         } else {
             val = sampleNonOpaqueTrilinear(gridCoord + vec3(0.0, 0.25, 0.0), gridDim);
         }
-        if (uSmoothLight == 0) {
-            val = floor(val * 15.0 + 0.001) / 15.0;
-        }
         return clamp(val, 0.0, 1.0);
     }
-    float analytical = evalAnalyticalDynLights(mask, worldRelBlock);
-    if (uSmoothLight == 0) {
-        analytical = floor(analytical * 15.0 + 0.001) / 15.0;
-    }
-    return analytical;
+    return evalAnalyticalDynLights(mask, worldRelBlock);
 }
 #endif
 
@@ -159,6 +152,11 @@ out vec2 vTexCoord;
 out vec2 vLightCoord;
 out vec4 vColor;
 out vec3 vRelPos;
+#ifdef DYNAMIC_LIGHTS_VERTEX
+out vec3 vDynGridPos;
+out vec3 vDynWorldRel;
+flat out uint vDynMask;
+#endif
 #ifndef PACK_FOG_IN_ALPHA
 out float vFogFactor;
 #endif
@@ -178,12 +176,29 @@ void main() {
 
     float blockLight = aLightNorm.x;
 #ifdef DYNAMIC_LIGHTS_VERTEX
+    vDynGridPos = vec3(0.0);
+    vDynWorldRel = vec3(0.0);
+    vDynMask = 0u;
     uint mask = uint(meta.w);
-    if (mask != 0u && blockLight < 0.999) {
-        if (uHasLightVolume != 0) {
-            blockLight = max(blockLight, evalVolumeDynLight(mask, worldRelBlock, aNormalFlags.xyz, aNormalFlags.w));
-        } else {
-            blockLight = max(blockLight, evalAnalyticalDynLights(mask, worldRelBlock));
+    if (mask != 0u) {
+        if (uSmoothLight == 0) {
+            vec3 faceOffset;
+            if (aNormalFlags.w >= 0.5) {
+                float nLenSq = dot(aNormalFlags.xyz, aNormalFlags.xyz);
+                vec3 surfNormal = nLenSq > 1e-4 ? aNormalFlags.xyz * inversesqrt(nLenSq) : vec3(0.0, 1.0, 0.0);
+                faceOffset = surfNormal * 0.5;
+            } else {
+                faceOffset = vec3(0.0, 0.25, 0.0);
+            }
+            vDynGridPos = (worldRelBlock - vec3(uLightGridRelOrigin)) + faceOffset;
+            vDynWorldRel = worldRelBlock + faceOffset;
+            vDynMask = mask;
+        } else if (blockLight < 0.999) {
+            if (uHasLightVolume != 0) {
+                blockLight = max(blockLight, evalVolumeDynLight(mask, worldRelBlock, aNormalFlags.xyz, aNormalFlags.w));
+            } else {
+                blockLight = max(blockLight, evalAnalyticalDynLights(mask, worldRelBlock));
+            }
         }
     }
 #endif

@@ -13,6 +13,7 @@ public final class PersistentRingBuffer {
     private PersistentGlBuffer cmdBuffer = new PersistentGlBuffer();
     private PersistentGlBuffer metaBuffer = new PersistentGlBuffer();
     private int maxCommandsPerFrame;
+    private int maxCommandsCap = MAX_COMMANDS_PER_FRAME;
     private int activeFrameSlot = 0;
 
     public PersistentRingBuffer(int maxCommandsPerFrame) {
@@ -45,15 +46,23 @@ public final class PersistentRingBuffer {
         oldMeta.destroy();
     }
 
+    public void setMaxCommandsCap(int cap) {
+        this.maxCommandsCap = Math.min(MAX_COMMANDS_PER_FRAME, Math.max(Math.max(1024, maxCommandsPerFrame), cap));
+    }
+
+    public int getMaxCommandsCap() {
+        return maxCommandsCap;
+    }
+
     public boolean canGrow() {
-        return maxCommandsPerFrame < MAX_COMMANDS_PER_FRAME;
+        return maxCommandsPerFrame < maxCommandsCap;
     }
 
     public void grow(int minCommandsPerFrame) {
         if (minCommandsPerFrame <= maxCommandsPerFrame || !canGrow()) {
             return;
         }
-        int next = Math.min(MAX_COMMANDS_PER_FRAME, Math.max(minCommandsPerFrame, maxCommandsPerFrame * 2));
+        int next = Math.min(maxCommandsCap, Math.max(minCommandsPerFrame, maxCommandsPerFrame * 2));
         try {
             allocateBuffers(next);
         } catch (RuntimeException e) {
@@ -105,6 +114,10 @@ public final class PersistentRingBuffer {
 
     public long commandByteOffset(int commandIndex) {
         return (long) (activeFrameSlot * maxCommandsPerFrame + commandIndex) * COMMAND_STRIDE_BYTES;
+    }
+
+    public int getBaseOutputSlot(int commandIndex) {
+        return activeFrameSlot * maxCommandsPerFrame + commandIndex;
     }
 
     public int getCmdBufferId() {

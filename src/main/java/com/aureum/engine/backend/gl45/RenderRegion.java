@@ -4,9 +4,13 @@ import com.aureum.AureumMod;
 import com.aureum.engine.EngineConstants;
 import com.aureum.engine.backend.ChunkRenderBackend;
 import com.aureum.engine.backend.RenderPassType;
+import com.aureum.engine.backend.gl45.gpudriven.GpuCullMath;
+import com.aureum.engine.backend.gl45.gpudriven.GpuSectionTable;
 import com.aureum.engine.meshing.FacingBucket;
 import com.aureum.engine.meshing.TranslucentIndexSorter;
 import com.aureum.engine.meshing.VertexFormat20B;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import org.lwjgl.opengl.GL;
@@ -16,19 +20,23 @@ import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
 import org.lwjgl.opengl.GL33;
-import org.lwjgl.opengl.GL42;
 import org.lwjgl.opengl.GL44;
 import org.lwjgl.opengl.GL45;
 import org.lwjgl.opengl.GLCapabilities;
+
+import java.util.ArrayList;
+import java.util.Arrays;
 
 public final class RenderRegion {
     public static final int REGION_SIZE_X = EngineConstants.REGION_SIZE_X;
     public static final int REGION_SIZE_Y = EngineConstants.REGION_SIZE_Y;
     public static final int REGION_SIZE_Z = EngineConstants.REGION_SIZE_Z;
     public static final int MAX_SECTIONS = REGION_SIZE_X * REGION_SIZE_Y * REGION_SIZE_Z;
-    public static final int DEFAULT_CAPACITY_VERTICES = 131_072;
+    public static final int DEFAULT_CAPACITY_VERTICES = 262_144;
     public static final int MAX_CAPACITY_VERTICES = 16_777_216;
     private static final int PASS_COUNT = RenderPassType.values().length;
+    private static final int TRANSLUCENT_ORDINAL = RenderPassType.TRANSLUCENT.ordinal();
+    private static final int[] SHELL_GAPS = {301, 132, 57, 23, 10, 4, 1};
     private static final boolean DEBUG_GL_ERRORS = Boolean.getBoolean("aureum.debug.glErrors");
 
     public final int regionX;
@@ -44,12 +52,21 @@ public final class RenderRegion {
     private int translucentIboId;
     private final RegionVramAllocator allocator;
     private final Long2ObjectOpenHashMap<SectionSlot> sections = new Long2ObjectOpenHashMap<>(64);
+    private final IntArrayList deferredDeleteVbos = new IntArrayList(4);
+    private final LongArrayList deferredDeleteFrames = new LongArrayList(4);
+
+    @SuppressWarnings("unchecked")
+    final ArrayList<SectionSlot>[] passActiveSlots = new ArrayList[PASS_COUNT];
+    int activePassMask = 0;
+    private int[] cachedRegionSpriteIds = null;
+    private boolean regionSpritesDirty = true;
 
     final SectionSlot[] visibleSlots = new SectionSlot[MAX_SECTIONS];
     final int[] visibleMasks = new int[MAX_SECTIONS];
     final float[] visibleDistSq = new float[MAX_SECTIONS];
     int visibleCount = 0;
     int visiblePassMask = 0;
+    boolean inVisibleList = false;
     float sortDistSq = 0.0f;
     long lastUsedFrame = 0L;
 
@@ -102,6 +119,9 @@ public final class RenderRegion {
         this.vboId = vboId;
         this.metaBufferId = metaBufferId;
         this.translucentIboId = translucentIboId;
+        for (int p = 0; p < PASS_COUNT; p++) {
+            this.passActiveSlots[p] = new ArrayList<>(16);
+        }
     }
 
     private static int createStorageBuffer(boolean useDsa, long byteSize) {
@@ -193,7 +213,7 @@ public final class RenderRegion {
         }
     }
 
-    private boolean growVbo(int minExtraVertices) {
+    private boolean growVbo(int minExtraVertices, long deferFrameId) {
         int oldCapacity = allocator.getCapacityVertices();
         long desired = Math.max((long) oldCapacity * 2L, (long) oldCapacity + minExtraVertices);
         if (desired > MAX_CAPACITY_VERTICES) {
@@ -216,22 +236,23 @@ public final class RenderRegion {
         if (useDsa) {
             GL45.glCopyNamedBufferSubData(vboId, newVbo, 0L, 0L, copyBytes);
         } else {
-            int prevCopyRead = GL11.glGetInteger(GL42.GL_COPY_READ_BUFFER_BINDING);
-            int prevCopyWrite = GL11.glGetInteger(GL42.GL_COPY_WRITE_BUFFER_BINDING);
             GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, vboId);
             GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, newVbo);
             try {
                 GL31.glCopyBufferSubData(GL31.GL_COPY_READ_BUFFER, GL31.GL_COPY_WRITE_BUFFER, 0L, 0L, copyBytes);
             } finally {
-                GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, prevCopyRead);
-                GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, prevCopyWrite);
+                GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, 0);
+                GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, 0);
             }
         }
 
         int oldVbo = vboId;
         vboId = newVbo;
         configureAllVaos(vboId);
-        GL15.glDeleteBuffers(oldVbo);
+        if (oldVbo != 0) {
+            deferredDeleteVbos.add(oldVbo);
+            deferredDeleteFrames.add(deferFrameId);
+        }
         allocator.grow(newCapacity);
         return true;
     }
@@ -253,7 +274,8 @@ public final class RenderRegion {
             long sectionKey,
             ChunkRenderBackend.SectionMeshData mesh,
             StagingUploadBuffer staging,
-            long deferFrameId
+            long deferFrameId,
+            GpuSectionTable gpuTable
     ) {
         if (vboId == 0) {
             return false;
@@ -261,6 +283,11 @@ public final class RenderRegion {
         RegionVramAllocator.Block[] passBlocks = new RegionVramAllocator.Block[PASS_COUNT];
         int[][] bucketOffsets = new int[PASS_COUNT][];
         int[][] bucketCounts = new int[PASS_COUNT][];
+        int[] aabbMinPacked = new int[PASS_COUNT];
+        int[] aabbMaxPacked = new int[PASS_COUNT];
+        int[] maxPassCommands = new int[PASS_COUNT];
+        Arrays.fill(aabbMinPacked, GpuCullMath.DEFAULT_AABB_MIN_PACKED);
+        Arrays.fill(aabbMaxPacked, GpuCullMath.DEFAULT_AABB_MAX_PACKED);
         float[] translucentCentroids = null;
 
         for (int p = 0; p < PASS_COUNT; p++) {
@@ -270,7 +297,7 @@ public final class RenderRegion {
             }
             RegionVramAllocator.Block blk = allocator.allocate(pm.totalVertices);
             if (blk == null) {
-                if (!growVbo(pm.totalVertices)) {
+                if (!growVbo(pm.totalVertices, deferFrameId)) {
                     for (int r = 0; r < p; r++) {
                         allocator.free(passBlocks[r]);
                     }
@@ -287,7 +314,10 @@ public final class RenderRegion {
             passBlocks[p] = blk;
             bucketOffsets[p] = pm.bucketVertexOffsets.clone();
             bucketCounts[p] = pm.bucketVertexCounts.clone();
-            if (p == RenderPassType.TRANSLUCENT.ordinal()) {
+            aabbMinPacked[p] = pm.aabbMinPacked;
+            aabbMaxPacked[p] = pm.aabbMaxPacked;
+            maxPassCommands[p] = GpuCullMath.computeMaxSectionCommands(bucketCounts[p]);
+            if (p == TRANSLUCENT_ORDINAL) {
                 translucentCentroids = pm.quadCentroids;
             }
 
@@ -296,29 +326,161 @@ public final class RenderRegion {
             staging.uploadToVbo(vboId, dstByteOffset, pm.vertexBuffer.address(), byteSize);
         }
 
-        removeSection(sectionKey, deferFrameId);
+        removeSection(sectionKey, deferFrameId, gpuTable);
 
-        sections.put(sectionKey, new SectionSlot(
+        SectionSlot slot = new SectionSlot(
                 mesh.chunkX, mesh.sectionY, mesh.chunkZ,
                 passBlocks, bucketOffsets, bucketCounts,
+                aabbMinPacked, aabbMaxPacked, maxPassCommands,
                 mesh.visibilityMask,
                 translucentCentroids,
                 mesh.animatedSpriteIds
-        ));
+        );
+        sections.put(sectionKey, slot);
+        registerSlotInActivePasses(slot, gpuTable);
+        regionSpritesDirty = true;
         return true;
     }
 
-    public boolean removeSection(long sectionKey, long deferFrameId) {
+    public boolean removeSection(long sectionKey, long deferFrameId, GpuSectionTable gpuTable) {
         SectionSlot prev = sections.remove(sectionKey);
         if (prev != null) {
+            unregisterSlotFromActivePasses(prev, gpuTable, deferFrameId);
             evictFromVisibleSlots(prev);
             for (RegionVramAllocator.Block blk : prev.passBlocks) {
                 allocator.deferFree(blk, deferFrameId);
             }
             prev.destroy();
+            regionSpritesDirty = true;
             return true;
         }
         return false;
+    }
+
+    private void registerSlotInActivePasses(SectionSlot slot, GpuSectionTable gpuTable) {
+        for (int p = 0; p < PASS_COUNT; p++) {
+            RegionVramAllocator.Block blk = slot.passBlocks[p];
+            if (blk == null) {
+                continue;
+            }
+            ArrayList<SectionSlot> list = passActiveSlots[p];
+            slot.passActiveIndex[p] = list.size();
+            list.add(slot);
+            activePassMask |= (1 << p);
+            if (gpuTable != null && p != TRANSLUCENT_ORDINAL) {
+                attachSlotGpuRecord(slot, p, blk, gpuTable);
+            }
+        }
+    }
+
+    private void unregisterSlotFromActivePasses(SectionSlot slot, GpuSectionTable gpuTable, long deferFrameId) {
+        for (int p = 0; p < PASS_COUNT; p++) {
+            int idx = slot.passActiveIndex[p];
+            if (idx >= 0) {
+                ArrayList<SectionSlot> list = passActiveSlots[p];
+                int lastIdx = list.size() - 1;
+                if (idx != lastIdx) {
+                    SectionSlot moved = list.get(lastIdx);
+                    list.set(idx, moved);
+                    moved.passActiveIndex[p] = idx;
+                }
+                list.remove(lastIdx);
+                slot.passActiveIndex[p] = -1;
+                if (list.isEmpty()) {
+                    activePassMask &= ~(1 << p);
+                }
+            }
+            int recId = slot.gpuRecordIds[p];
+            if (recId >= 0) {
+                if (gpuTable != null) {
+                    gpuTable.freeSlot(recId, deferFrameId);
+                }
+                slot.gpuRecordIds[p] = -1;
+            }
+        }
+    }
+
+    private static void attachSlotGpuRecord(
+            SectionSlot slot,
+            int passOrdinal,
+            RegionVramAllocator.Block blk,
+            GpuSectionTable gpuTable
+    ) {
+        int recId = gpuTable.allocateSlot();
+        if (recId < 0) {
+            return;
+        }
+        slot.gpuRecordIds[passOrdinal] = recId;
+        gpuTable.writeRecord(
+                recId,
+                slot.chunkX << 4,
+                slot.sectionY << 4,
+                slot.chunkZ << 4,
+                blk.offset(),
+                slot.aabbMinPacked[passOrdinal],
+                slot.aabbMaxPacked[passOrdinal],
+                slot.bucketCounts[passOrdinal],
+                slot.maxPassCommands[passOrdinal]
+        );
+    }
+
+    public void syncToGpuSectionTable(GpuSectionTable gpuTable) {
+        if (gpuTable == null) {
+            return;
+        }
+        for (int p = 0; p < PASS_COUNT; p++) {
+            if (p == TRANSLUCENT_ORDINAL) {
+                continue;
+            }
+            ArrayList<SectionSlot> list = passActiveSlots[p];
+            for (int i = 0, n = list.size(); i < n; i++) {
+                SectionSlot slot = list.get(i);
+                if (slot.gpuRecordIds[p] < 0 && slot.passBlocks[p] != null) {
+                    attachSlotGpuRecord(slot, p, slot.passBlocks[p], gpuTable);
+                }
+            }
+        }
+    }
+
+    public void freeGpuRecords(GpuSectionTable gpuTable, long deferFrameId) {
+        for (int p = 0; p < PASS_COUNT; p++) {
+            ArrayList<SectionSlot> list = passActiveSlots[p];
+            for (int i = 0, n = list.size(); i < n; i++) {
+                SectionSlot slot = list.get(i);
+                int recId = slot.gpuRecordIds[p];
+                if (recId >= 0) {
+                    if (gpuTable != null) {
+                        gpuTable.freeSlot(recId, deferFrameId);
+                    }
+                    slot.gpuRecordIds[p] = -1;
+                }
+            }
+        }
+    }
+
+    public void detachGpuSectionTable() {
+        freeGpuRecords(null, 0L);
+    }
+
+    public int[] getRegionAnimatedSpriteIds() {
+        if (!regionSpritesDirty) {
+            return cachedRegionSpriteIds;
+        }
+        regionSpritesDirty = false;
+        IntOpenHashSet unique = null;
+        for (SectionSlot slot : sections.values()) {
+            int[] ids = slot.animatedSpriteIds;
+            if (ids != null && ids.length > 0) {
+                if (unique == null) {
+                    unique = new IntOpenHashSet(16);
+                }
+                for (int id : ids) {
+                    unique.add(id);
+                }
+            }
+        }
+        cachedRegionSpriteIds = (unique == null || unique.isEmpty()) ? null : unique.toIntArray();
+        return cachedRegionSpriteIds;
     }
 
     private void evictFromVisibleSlots(SectionSlot removed) {
@@ -346,6 +508,28 @@ public final class RenderRegion {
 
     public void flushDeferredFrees(long completedFrameId) {
         allocator.flushDeferred(completedFrameId);
+        if (!deferredDeleteVbos.isEmpty()) {
+            int writeIdx = 0;
+            for (int i = 0, n = deferredDeleteVbos.size(); i < n; i++) {
+                if (deferredDeleteFrames.getLong(i) <= completedFrameId) {
+                    GL15.glDeleteBuffers(deferredDeleteVbos.getInt(i));
+                } else {
+                    if (writeIdx != i) {
+                        deferredDeleteVbos.set(writeIdx, deferredDeleteVbos.getInt(i));
+                        deferredDeleteFrames.set(writeIdx, deferredDeleteFrames.getLong(i));
+                    }
+                    writeIdx++;
+                }
+            }
+            if (writeIdx < deferredDeleteVbos.size()) {
+                deferredDeleteVbos.size(writeIdx);
+                deferredDeleteFrames.size(writeIdx);
+            }
+        }
+    }
+
+    public boolean hasPendingDeferredFrees() {
+        return allocator.hasPendingDeferredFrees() || !deferredDeleteVbos.isEmpty();
     }
 
     public void resetVisible() {
@@ -381,20 +565,26 @@ public final class RenderRegion {
             float dz = (float) (((slot.chunkZ << 4) + 8.0) - camZ);
             visibleDistSq[i] = dx * dx + dy * dy + dz * dz;
         }
-        for (int i = 1; i < n; i++) {
-            float keyDist = visibleDistSq[i];
-            SectionSlot keySlot = visibleSlots[i];
-            int keyMask = visibleMasks[i];
-            int j = i - 1;
-            while (j >= 0 && visibleDistSq[j] > keyDist) {
-                visibleDistSq[j + 1] = visibleDistSq[j];
-                visibleSlots[j + 1] = visibleSlots[j];
-                visibleMasks[j + 1] = visibleMasks[j];
-                j--;
+        for (int g = 0; g < SHELL_GAPS.length; g++) {
+            int gap = SHELL_GAPS[g];
+            if (gap >= n) {
+                continue;
             }
-            visibleDistSq[j + 1] = keyDist;
-            visibleSlots[j + 1] = keySlot;
-            visibleMasks[j + 1] = keyMask;
+            for (int i = gap; i < n; i++) {
+                float keyDist = visibleDistSq[i];
+                SectionSlot keySlot = visibleSlots[i];
+                int keyMask = visibleMasks[i];
+                int j = i - gap;
+                while (j >= 0 && visibleDistSq[j] > keyDist) {
+                    visibleDistSq[j + gap] = visibleDistSq[j];
+                    visibleSlots[j + gap] = visibleSlots[j];
+                    visibleMasks[j + gap] = visibleMasks[j];
+                    j -= gap;
+                }
+                visibleDistSq[j + gap] = keyDist;
+                visibleSlots[j + gap] = keySlot;
+                visibleMasks[j + gap] = keyMask;
+            }
         }
     }
 
@@ -434,6 +624,12 @@ public final class RenderRegion {
     }
 
     public void destroy() {
+        for (int p = 0; p < PASS_COUNT; p++) {
+            passActiveSlots[p].clear();
+        }
+        activePassMask = 0;
+        cachedRegionSpriteIds = null;
+        regionSpritesDirty = true;
         for (SectionSlot slot : sections.values()) {
             slot.destroy();
         }
@@ -451,6 +647,11 @@ public final class RenderRegion {
             GL15.glDeleteBuffers(vboId);
             vboId = 0;
         }
+        for (int i = 0, n = deferredDeleteVbos.size(); i < n; i++) {
+            GL15.glDeleteBuffers(deferredDeleteVbos.getInt(i));
+        }
+        deferredDeleteVbos.clear();
+        deferredDeleteFrames.clear();
     }
 
     public static final class SectionSlot {
@@ -460,6 +661,11 @@ public final class RenderRegion {
         public final RegionVramAllocator.Block[] passBlocks;
         public final int[][] bucketOffsets;
         public final int[][] bucketCounts;
+        public final int[] aabbMinPacked;
+        public final int[] aabbMaxPacked;
+        public final int[] maxPassCommands;
+        final int[] gpuRecordIds;
+        final int[] passActiveIndex;
         public final int passMask;
         public final long visibilityMask;
         public final float[] translucentCentroids;
@@ -471,6 +677,10 @@ public final class RenderRegion {
         private float lastSortY = Float.NaN;
         private float lastSortZ = Float.NaN;
         private boolean lastCallResorted = false;
+        private volatile com.aureum.engine.meshing.AsyncTranslucentSorter.SortResult completedAsyncSort = null;
+        private final java.util.concurrent.atomic.AtomicBoolean asyncSortInFlight =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        private volatile int slotGeneration = 0;
 
         SectionSlot(
                 int chunkX, int sectionY, int chunkZ,
@@ -481,12 +691,41 @@ public final class RenderRegion {
                 float[] translucentCentroids,
                 int[] animatedSpriteIds
         ) {
+            this(
+                    chunkX, sectionY, chunkZ,
+                    passBlocks, bucketOffsets, bucketCounts,
+                    defaultPackedBounds(passBlocks.length, GpuCullMath.DEFAULT_AABB_MIN_PACKED),
+                    defaultPackedBounds(passBlocks.length, GpuCullMath.DEFAULT_AABB_MAX_PACKED),
+                    computeAllMaxCommands(bucketCounts),
+                    visibilityMask, translucentCentroids, animatedSpriteIds
+            );
+        }
+
+        SectionSlot(
+                int chunkX, int sectionY, int chunkZ,
+                RegionVramAllocator.Block[] passBlocks,
+                int[][] bucketOffsets,
+                int[][] bucketCounts,
+                int[] aabbMinPacked,
+                int[] aabbMaxPacked,
+                int[] maxPassCommands,
+                long visibilityMask,
+                float[] translucentCentroids,
+                int[] animatedSpriteIds
+        ) {
             this.chunkX = chunkX;
             this.sectionY = sectionY;
             this.chunkZ = chunkZ;
             this.passBlocks = passBlocks;
             this.bucketOffsets = bucketOffsets;
             this.bucketCounts = bucketCounts;
+            this.aabbMinPacked = aabbMinPacked;
+            this.aabbMaxPacked = aabbMaxPacked;
+            this.maxPassCommands = maxPassCommands;
+            this.gpuRecordIds = new int[passBlocks.length];
+            this.passActiveIndex = new int[passBlocks.length];
+            Arrays.fill(this.gpuRecordIds, -1);
+            Arrays.fill(this.passActiveIndex, -1);
             int mask = 0;
             for (int p = 0; p < passBlocks.length; p++) {
                 if (passBlocks[p] != null) {
@@ -497,6 +736,20 @@ public final class RenderRegion {
             this.visibilityMask = visibilityMask;
             this.translucentCentroids = translucentCentroids;
             this.animatedSpriteIds = animatedSpriteIds;
+        }
+
+        private static int[] defaultPackedBounds(int count, int value) {
+            int[] arr = new int[count];
+            Arrays.fill(arr, value);
+            return arr;
+        }
+
+        private static int[] computeAllMaxCommands(int[][] bucketCounts) {
+            int[] arr = new int[bucketCounts.length];
+            for (int p = 0; p < bucketCounts.length; p++) {
+                arr[p] = GpuCullMath.computeMaxSectionCommands(bucketCounts[p]);
+            }
+            return arr;
         }
 
         public int[] getOrUpdateTranslucentIndices(double camX, double camY, double camZ, int baseVertex) {
@@ -535,11 +788,14 @@ public final class RenderRegion {
                 float dx = localCamX - lastSortX;
                 float dy = localCamY - lastSortY;
                 float dz = localCamZ - lastSortZ;
-                float cx = localCamX - 8.0f;
-                float cy = localCamY - 8.0f;
-                float cz = localCamZ - 8.0f;
-                float distSqToSection = cx * cx + cy * cy + cz * cz;
-                float thresholdSq = Math.max(1.0f, distSqToSection * 0.008f);
+                float clampedX = Math.max(0.0f, Math.min(16.0f, localCamX));
+                float clampedY = Math.max(0.0f, Math.min(16.0f, localCamY));
+                float clampedZ = Math.max(0.0f, Math.min(16.0f, localCamZ));
+                float ax = localCamX - clampedX;
+                float ay = localCamY - clampedY;
+                float az = localCamZ - clampedZ;
+                float aabbDistSq = ax * ax + ay * ay + az * az;
+                float thresholdSq = Math.max(0.0625f, aabbDistSq * 0.008f);
                 if (dx * dx + dy * dy + dz * dz >= thresholdSq) {
                     needsSort = true;
                 }
@@ -557,6 +813,85 @@ public final class RenderRegion {
             return cachedSortedIndices;
         }
 
+        public int[] getOrRequestAsyncTranslucentIndices(
+                double camX,
+                double camY,
+                double camZ,
+                int baseVertex,
+                boolean allowDispatch
+        ) {
+            lastCallResorted = false;
+            if (translucentCentroids == null || translucentCentroids.length < 6) {
+                return null;
+            }
+            int quadCount = translucentCentroids.length / 3;
+            if (quadCount <= 1) {
+                return null;
+            }
+            int indexCount = quadCount * 6;
+            int gen = slotGeneration;
+            com.aureum.engine.meshing.AsyncTranslucentSorter.SortResult ready = completedAsyncSort;
+            if (ready != null) {
+                completedAsyncSort = null;
+                if (ready.generation() == gen && ready.baseVertex() == baseVertex && ready.indices().length == indexCount) {
+                    cachedSortedIndices = ready.indices();
+                    cachedSortedBaseVertex = baseVertex;
+                    lastSortX = ready.camX();
+                    lastSortY = ready.camY();
+                    lastSortZ = ready.camZ();
+                }
+            }
+
+            float localCamX = (float) (camX - (chunkX << 4));
+            float localCamY = (float) (camY - (sectionY << 4));
+            float localCamZ = (float) (camZ - (chunkZ << 4));
+
+            boolean hasValidCache = cachedSortedIndices != null
+                    && cachedSortedIndices.length == indexCount
+                    && cachedSortedBaseVertex == baseVertex
+                    && !Float.isNaN(lastSortX);
+
+            boolean needsSort = !hasValidCache;
+            if (!needsSort && allowDispatch) {
+                float dx = localCamX - lastSortX;
+                float dy = localCamY - lastSortY;
+                float dz = localCamZ - lastSortZ;
+                float clampedX = Math.max(0.0f, Math.min(16.0f, localCamX));
+                float clampedY = Math.max(0.0f, Math.min(16.0f, localCamY));
+                float clampedZ = Math.max(0.0f, Math.min(16.0f, localCamZ));
+                float ax = localCamX - clampedX;
+                float ay = localCamY - clampedY;
+                float az = localCamZ - clampedZ;
+                float aabbDistSq = ax * ax + ay * ay + az * az;
+                float thresholdSq = Math.max(0.0625f, aabbDistSq * 0.008f);
+                if (dx * dx + dy * dy + dz * dz >= thresholdSq) {
+                    needsSort = true;
+                }
+            }
+
+            if (needsSort && allowDispatch && asyncSortInFlight.compareAndSet(false, true)) {
+                boolean submitted = com.aureum.engine.meshing.AsyncTranslucentSorter.getInstance().submit(
+                        translucentCentroids,
+                        localCamX,
+                        localCamY,
+                        localCamZ,
+                        baseVertex,
+                        gen,
+                        res -> {
+                            if (res.generation() == slotGeneration) {
+                                completedAsyncSort = res;
+                            }
+                        },
+                        () -> asyncSortInFlight.set(false)
+                );
+                if (submitted) {
+                    lastCallResorted = true;
+                }
+            }
+
+            return hasValidCache ? cachedSortedIndices : null;
+        }
+
         public boolean didLastCallResort() {
             return lastCallResorted;
         }
@@ -567,6 +902,8 @@ public final class RenderRegion {
         }
 
         void destroy() {
+            slotGeneration++;
+            completedAsyncSort = null;
             cachedSortedIndices = null;
         }
     }

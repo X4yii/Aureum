@@ -71,9 +71,11 @@ public final class RegionVramAllocator {
         for (int i = 0; i < remaining; i++) {
             DeferredEntry entry = deferredFrees.pollFirst();
             if (entry.frameId() <= completedFrameId) {
-                usedVertices -= entry.block().length();
-                insertSorted(entry.block());
-                anyFreed = true;
+                if (isValidBlock(entry.block())) {
+                    usedVertices = Math.max(0, usedVertices - entry.block().length());
+                    insertSorted(entry.block());
+                    anyFreed = true;
+                }
             } else {
                 deferredFrees.addLast(entry);
             }
@@ -84,11 +86,18 @@ public final class RegionVramAllocator {
     }
 
     public void free(Block block) {
-        if (block == null || block.length() <= 0) {
+        if (!isValidBlock(block)) {
             return;
         }
-        usedVertices -= block.length();
+        usedVertices = Math.max(0, usedVertices - block.length());
         insertSortedAndCoalesce(block);
+    }
+
+    private boolean isValidBlock(Block block) {
+        if (block == null || block.length() <= 0 || block.offset() < 0) {
+            return false;
+        }
+        return (long) block.offset() + (long) block.length() <= capacityVertices;
     }
 
     private void insertSortedAndCoalesce(Block block) {
@@ -120,8 +129,10 @@ public final class RegionVramAllocator {
         Block current = freeList.get(0);
         for (int readIdx = 1; readIdx < size; readIdx++) {
             Block next = freeList.get(readIdx);
-            if (current.offset() + current.length() == next.offset()) {
-                current = new Block(current.offset(), current.length() + next.length());
+            int currentEnd = current.offset() + current.length();
+            if (currentEnd >= next.offset()) {
+                int mergedEnd = Math.max(currentEnd, next.offset() + next.length());
+                current = new Block(current.offset(), mergedEnd - current.offset());
             } else {
                 freeList.set(writeIdx++, current);
                 current = next;
@@ -143,6 +154,10 @@ public final class RegionVramAllocator {
 
     public int getFreeBlockCount() {
         return freeList.size();
+    }
+
+    public boolean hasPendingDeferredFrees() {
+        return !deferredFrees.isEmpty();
     }
 
     public int getDeferredCount() {

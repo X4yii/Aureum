@@ -18,6 +18,7 @@ uniform vec3 uCamRight;
 uniform vec3 uCamUp;
 uniform vec3 uCameraFrac;
 uniform int uHasDynLights;
+uniform int uHasLightVolume;
 uniform sampler3D uDynLightGrid;
 uniform usampler3D uOpacityGrid;
 uniform ivec3 uLightGridRelOrigin;
@@ -68,15 +69,14 @@ float evalParticleDynLight(vec3 relPos) {
     if (count <= 0) {
         return 0.0;
     }
-    ivec3 gridDim = textureSize(uDynLightGrid, 0);
-    vec3 worldRelBlock = relPos + uCameraFrac;
-    vec3 gridCoord = worldRelBlock - vec3(uLightGridRelOrigin);
-    if (all(greaterThanEqual(gridCoord, vec3(0.5))) && all(lessThan(gridCoord, vec3(gridDim) - 0.5))) {
-        float val = sampleParticleGridNonOpaque(gridCoord, gridDim);
-        if (uSmoothLight == 0) {
-            val = floor(val * 15.0 + 0.001) / 15.0;
+    if (uHasLightVolume != 0) {
+        ivec3 gridDim = textureSize(uDynLightGrid, 0);
+        vec3 worldRelBlock = relPos + uCameraFrac;
+        vec3 gridCoord = worldRelBlock - vec3(uLightGridRelOrigin);
+        if (all(greaterThanEqual(gridCoord, vec3(0.5))) && all(lessThan(gridCoord, vec3(gridDim) - 0.5))) {
+            float val = sampleParticleGridNonOpaque(gridCoord, gridDim);
+            return clamp(val, 0.0, 1.0);
         }
-        return clamp(val, 0.0, 1.0);
     }
     float dynLight = 0.0;
     vec3 camRelPos = relPos - uParticleToCamBlock;
@@ -91,11 +91,7 @@ float evalParticleDynLight(vec3 relPos) {
         float effectiveDist = max(0.0, (ad.x + ad.y + ad.z) - 0.5);
         dynLight = max(dynLight, (colInt.y - effectiveDist) * colInt.x);
     }
-    dynLight = min(1.0, dynLight);
-    if (uSmoothLight == 0) {
-        dynLight = floor(dynLight * 15.0 + 0.001) / 15.0;
-    }
-    return dynLight;
+    return min(1.0, dynLight);
 }
 
 void main() {

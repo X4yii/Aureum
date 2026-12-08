@@ -1,124 +1,11 @@
 package com.aureum.engine.backend;
 
-import com.aureum.config.EngineConfig;
 import com.aureum.core.memory.OffHeapArenaManager;
+import com.aureum.engine.backend.gl45.gpudriven.GpuCullMath;
 import com.aureum.engine.culling.SectionVisibility;
 import com.aureum.engine.meshing.FacingBucket;
-import com.aureum.features.dynamiclights.DynamicLightManager;
-import com.aureum.features.dynamiclights.OpacityVolumeGrid;
-import it.unimi.dsi.fastutil.longs.LongArrayList;
-import net.minecraft.client.multiplayer.WorldClient;
 
-public interface ChunkRenderBackend {
-    String getName();
-
-    void initialize();
-
-    void setVramBudgetMb(int vramBudgetMb);
-
-    void recordStaleSectionDiscarded();
-
-    long getVisibilityMask(int chunkX, int sectionY, int chunkZ);
-
-    default int[] getSectionAnimatedSpriteIds(int chunkX, int sectionY, int chunkZ) {
-        return null;
-    }
-
-    void reloadShaders();
-
-    void uploadDynamicLights(DynamicLightManager manager, int camBlockX, int camBlockY, int camBlockZ);
-
-    default void updateDynamicLightVolume(
-            WorldClient world,
-            DynamicLightManager manager,
-            int camBlockX, int camBlockY, int camBlockZ,
-            EngineConfig.DynamicLightMode mode
-    ) {
-    }
-
-    default void markDynamicLightBlockDirty(WorldClient world, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
-    }
-
-    default void markDynamicLightChunkLoaded(WorldClient world, int chunkX, int chunkZ) {
-    }
-
-    default OpacityVolumeGrid getOpacityVolumeGrid() {
-        return null;
-    }
-
-    default void bindDynamicLightVolume() {
-    }
-
-    default void unbindDynamicLightVolume() {
-    }
-
-    default boolean bindDynamicLightsUbo() {
-        return false;
-    }
-
-    default void unbindDynamicLightsUbo() {
-    }
-
-    void beginVisibleCollection();
-
-    int[] acceptVisibleSection(int chunkX, int sectionY, int chunkZ, int facingMask);
-
-    void finishVisibleCollection(CameraState camera);
-
-    void setFrameMvp(float[] mvp);
-
-    void setFogState(int fogMode, float fogR, float fogG, float fogB, float fogStart, float fogEnd, float fogDensity);
-
-    default void setCustomFogEnabled(boolean enabled) {
-    }
-
-    default void setSkyFogState(
-            boolean enabled,
-            float skyR, float skyG, float skyB,
-            float skyPlaneInvDist,
-            float sunriseR, float sunriseG, float sunriseB, float sunriseA,
-            float sunDirX, float sunDirY, float sunDirZ
-    ) {
-    }
-
-    default void setCelestialFogState(
-            float celestialAlpha,
-            float moonUMin, float moonVMin, float moonUMax, float moonVMax
-    ) {
-    }
-
-    boolean hasVisiblePass(RenderPassType pass);
-
-    int getVisibleSectionCount();
-
-    void enforceVramBudget(CameraState camera, LongArrayList evictedSectionKeys);
-
-    void uploadSection(int chunkX, int sectionY, int chunkZ, SectionMeshData mesh);
-
-    void removeSection(int chunkX, int sectionY, int chunkZ);
-
-    void prepareFrame(CameraState camera);
-
-    default boolean isFrameOpen() {
-        return true;
-    }
-
-    default long getVramCapacityBytes() {
-        return 0L;
-    }
-
-    default long getVramBudgetBytes() {
-        return Long.MAX_VALUE;
-    }
-
-    void renderPass(RenderPassType pass, CameraState camera);
-
-    void finishFrame();
-
-    BackendStats getDebugStats();
-
-    void destroy();
-
+public interface ChunkRenderBackend extends ChunkGeometryBackend, DynamicLightBackend, AtmosphereUniformSink {
     record BackendStats(
             int activeSections,
             int activeRegions,
@@ -138,6 +25,8 @@ public interface ChunkRenderBackend {
         public final int[] bucketVertexCounts;
         public final int totalVertices;
         public final float[] quadCentroids;
+        public final int aabbMinPacked;
+        public final int aabbMaxPacked;
 
         public PassMeshData(
                 OffHeapArenaManager.Buffer vertexBuffer,
@@ -146,11 +35,33 @@ public interface ChunkRenderBackend {
                 int totalVertices,
                 float[] quadCentroids
         ) {
+            this(
+                    vertexBuffer,
+                    bucketVertexOffsets,
+                    bucketVertexCounts,
+                    totalVertices,
+                    quadCentroids,
+                    GpuCullMath.DEFAULT_AABB_MIN_PACKED,
+                    GpuCullMath.DEFAULT_AABB_MAX_PACKED
+            );
+        }
+
+        public PassMeshData(
+                OffHeapArenaManager.Buffer vertexBuffer,
+                int[] bucketVertexOffsets,
+                int[] bucketVertexCounts,
+                int totalVertices,
+                float[] quadCentroids,
+                int aabbMinPacked,
+                int aabbMaxPacked
+        ) {
             this.vertexBuffer = vertexBuffer;
             this.bucketVertexOffsets = bucketVertexOffsets;
             this.bucketVertexCounts = bucketVertexCounts;
             this.totalVertices = totalVertices;
             this.quadCentroids = quadCentroids;
+            this.aabbMinPacked = aabbMinPacked;
+            this.aabbMaxPacked = aabbMaxPacked;
         }
 
         public boolean isEmpty() {

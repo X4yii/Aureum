@@ -1,0 +1,410 @@
+#version 430 core
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct SectionRecord {
+    ivec4 originAndBaseVertex;
+    uvec4 boundsAndCounts01;
+    uvec4 counts2345;
+    uvec4 count6AndMeta;
+};
+
+struct WorkItem {
+    uint recordId;
+    uint regionIdx;
+    uint lightMask;
+    uint nonIndirectOutOffset;
+};
+
+struct DrawElementsIndirectCommand {
+    uint count;
+    uint instanceCount;
+    uint firstIndex;
+    int baseVertex;
+    uint baseInstance;
+};
+
+layout(std430, binding = 0) readonly buffer SectionTableBuffer {
+    SectionRecord sectionRecords[];
+};
+
+layout(std430, binding = 1) readonly buffer WorkItemBuffer {
+    WorkItem workItems[];
+};
+
+layout(std430, binding = 2) writeonly buffer IndirectCommandBuffer {
+    DrawElementsIndirectCommand outCommands[];
+};
+
+layout(std430, binding = 3) writeonly buffer MetaBuffer {
+    ivec4 outMeta[];
+};
+
+#ifdef USE_INDIRECT_COUNT
+layout(std430, binding = 4) buffer DrawCountBuffer {
+    uint drawCounts[];
+};
+layout(std430, binding = 5) readonly buffer RegionOutBaseBuffer {
+    uint regionOutBase[];
+};
+#endif
+
+#ifdef USE_HIZ_TWO_PHASE
+layout(std430, binding = 6) buffer OccludedWorkBuffer {
+    uint occludedWorkIndices[];
+};
+layout(std430, binding = 7) buffer OccludedDispatchBuffer {
+    uint dispatchData[];
+};
+#endif
+
+uniform int uWorkCount;
+uniform uint uBaseWorkItem;
+uniform uint uBaseOutputSlot;
+uniform uint uSectionRecordCapacity;
+uniform uint uRegionSliceOffset;
+uniform uint uRegionCapacity;
+uniform ivec3 uCameraBlock;
+uniform vec3 uCameraFrac;
+uniform ivec3 uRealCameraBlock;
+uniform vec3 uRealCameraFrac;
+uniform vec4 uFrustumPlanes[6];
+uniform float uMaxDistSq;
+uniform float uFogEndSq;
+uniform int uCircularEnabled;
+uniform int uFogCullEnabled;
+
+#ifdef USE_HIZ_OCCLUSION
+uniform sampler2D uHiZPyramid;
+uniform mat4 uPrevMvp;
+uniform ivec3 uPrevCameraBlock;
+uniform vec3 uPrevCameraFrac;
+uniform ivec2 uHiZSize;
+uniform int uHiZMaxMip;
+uniform int uHiZValid;
+#endif
+
+#ifdef USE_HIZ_TWO_PHASE
+uniform int uCullPhase;
+uniform uint uOccludedBaseOffset;
+uniform uint uMaxOccludedCount;
+uniform uint uDispatchSlotOffset;
+#endif
+
+vec3 unpackLocalBounds(uint packed) {
+    float x = -8.0 + float(packed & 0xFFu) * (32.0 / 255.0);
+    float y = -8.0 + float((packed >> 8u) & 0xFFu) * (32.0 / 255.0);
+    float z = -8.0 + float((packed >> 16u) & 0xFFu) * (32.0 / 255.0);
+    return vec3(x, y, z);
+}
+
+bool testFrustum(vec3 bmin, vec3 bmax) {
+    for (int i = 0; i < 6; i++) {
+        vec4 p = uFrustumPlanes[i];
+        vec3 pv = vec3(
+            p.x >= 0.0 ? bmax.x : bmin.x,
+            p.y >= 0.0 ? bmax.y : bmin.y,
+            p.z >= 0.0 ? bmax.z : bmin.z
+        );
+        if (dot(p.xyz, pv) + p.w < 0.0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+uint computeFacingMask(vec3 bminReal, vec3 bmaxReal) {
+    const float margin = 0.5;
+    uint mask = 1u << 6u;
+    if (0.0 <= bmaxReal.z + margin) mask |= (1u << 0u);
+    if (0.0 >= bminReal.z - margin) mask |= (1u << 1u);
+    if (0.0 <= bmaxReal.x + margin) mask |= (1u << 2u);
+    if (0.0 >= bminReal.x - margin) mask |= (1u << 3u);
+    if (0.0 <= bmaxReal.y + margin) mask |= (1u << 4u);
+    if (0.0 >= bminReal.y - margin) mask |= (1u << 5u);
+    return mask;
+}
+
+#ifdef USE_HIZ_OCCLUSION
+bool testHiZ(ivec3 origin, vec3 localMin, vec3 localMax) {
+    if (uHiZValid == 0) {
+        return true;
+    }
+    vec3 relOrigin = vec3(origin - uPrevCameraBlock) - uPrevCameraFrac;
+    vec3 bmin = relOrigin + localMin - vec3(0.25);
+    vec3 bmax = relOrigin + localMax + vec3(0.25);
+    if (all(greaterThanEqual(vec3(0.0), bmin - vec3(1.5))) && all(lessThanEqual(vec3(0.0), bmax + vec3(1.5)))) {
+        return true;
+    }
+
+    vec2 minUv = vec2(1.0);
+    vec2 maxUv = vec2(0.0);
+    float minDepth = 1.0;
+
+    for (int i = 0; i < 8; i++) {
+        vec3 corner = vec3(
+            (i & 1) != 0 ? bmax.x : bmin.x,
+            (i & 2) != 0 ? bmax.y : bmin.y,
+            (i & 4) != 0 ? bmax.z : bmin.z
+        );
+        vec4 clip = uPrevMvp * vec4(corner, 1.0);
+        if (clip.w <= 0.001) {
+            return true;
+        }
+        vec3 ndc = clip.xyz / clip.w;
+        vec2 uv = ndc.xy * 0.5 + 0.5;
+        float depth = ndc.z * 0.5 + 0.5;
+        minUv = min(minUv, uv);
+        maxUv = max(maxUv, uv);
+        minDepth = min(minDepth, depth);
+    }
+
+    if (minUv.x < 0.0 || maxUv.x > 1.0 || minUv.y < 0.0 || maxUv.y > 1.0) {
+        return true;
+    }
+
+    vec2 rectPx = (maxUv - minUv) * vec2(uHiZSize);
+    float maxDim = max(rectPx.x, rectPx.y);
+    int mip = clamp(int(ceil(log2(max(maxDim, 1.0)))), 0, uHiZMaxMip);
+    ivec2 mipSize = max(ivec2(1), uHiZSize >> mip);
+    ivec2 minCoord = clamp(ivec2(floor(minUv * vec2(uHiZSize))) >> mip, ivec2(0), mipSize - ivec2(1));
+    ivec2 maxCoord = clamp(ivec2(floor(maxUv * vec2(uHiZSize))) >> mip, ivec2(0), mipSize - ivec2(1));
+    if ((maxCoord.x - minCoord.x > 1 || maxCoord.y - minCoord.y > 1) && mip < uHiZMaxMip) {
+        mip++;
+        mipSize = max(ivec2(1), uHiZSize >> mip);
+        minCoord = clamp(ivec2(floor(minUv * vec2(uHiZSize))) >> mip, ivec2(0), mipSize - ivec2(1));
+        maxCoord = clamp(ivec2(floor(maxUv * vec2(uHiZSize))) >> mip, ivec2(0), mipSize - ivec2(1));
+    }
+
+    float d0 = texelFetch(uHiZPyramid, ivec2(minCoord.x, minCoord.y), mip).r;
+    float d1 = texelFetch(uHiZPyramid, ivec2(maxCoord.x, minCoord.y), mip).r;
+    float d2 = texelFetch(uHiZPyramid, ivec2(minCoord.x, maxCoord.y), mip).r;
+    float d3 = texelFetch(uHiZPyramid, ivec2(maxCoord.x, maxCoord.y), mip).r;
+    float occluderDepth = max(max(d0, d1), max(d2, d3));
+
+    return minDepth <= occluderDepth + 0.0005;
+}
+#endif
+
+uint getBucketCount(SectionRecord rec, int b) {
+    if (b == 0) return rec.boundsAndCounts01.z;
+    if (b == 1) return rec.boundsAndCounts01.w;
+    if (b == 2) return rec.counts2345.x;
+    if (b == 3) return rec.counts2345.y;
+    if (b == 4) return rec.counts2345.z;
+    if (b == 5) return rec.counts2345.w;
+    return rec.count6AndMeta.x;
+}
+
+#ifdef USE_INDIRECT_COUNT
+void emitRunIndirect(uint countIdx, uint baseOut, ivec3 origin, int baseVertex, uint lightMask, uint runStart, uint runVerts) {
+    uint remaining = runVerts;
+    uint cursor = runStart;
+    while (remaining > 0u) {
+        uint sliceVerts = min(remaining, 65532u);
+        uint localIdx = atomicAdd(drawCounts[countIdx], 1u);
+        uint outSlot = baseOut + localIdx;
+        outCommands[outSlot].count = (sliceVerts >> 2u) * 6u;
+        outCommands[outSlot].instanceCount = 1u;
+        outCommands[outSlot].firstIndex = 0u;
+        outCommands[outSlot].baseVertex = baseVertex + int(cursor);
+        outCommands[outSlot].baseInstance = outSlot;
+        outMeta[outSlot] = ivec4(origin, int(lightMask));
+        cursor += sliceVerts;
+        remaining -= sliceVerts;
+    }
+}
+#else
+void emitRunFixed(uint fixedBase, uint maxCmds, inout uint emitted, ivec3 origin, int baseVertex, uint lightMask, uint runStart, uint runVerts) {
+    uint remaining = runVerts;
+    uint cursor = runStart;
+    while (remaining > 0u && emitted < maxCmds) {
+        uint sliceVerts = min(remaining, 65532u);
+        uint outSlot = fixedBase + emitted;
+        emitted++;
+        outCommands[outSlot].count = (sliceVerts >> 2u) * 6u;
+        outCommands[outSlot].instanceCount = 1u;
+        outCommands[outSlot].firstIndex = 0u;
+        outCommands[outSlot].baseVertex = baseVertex + int(cursor);
+        outCommands[outSlot].baseInstance = outSlot;
+        outMeta[outSlot] = ivec4(origin, int(lightMask));
+        cursor += sliceVerts;
+        remaining -= sliceVerts;
+    }
+}
+#endif
+
+void main() {
+    uint tid = gl_GlobalInvocationID.x;
+    uint workIdx;
+#ifdef USE_HIZ_TWO_PHASE
+    if (uCullPhase == 2) {
+        uint totalOcc = min(dispatchData[uDispatchSlotOffset + 3u], uMaxOccludedCount);
+        if (tid >= totalOcc) {
+            return;
+        }
+        workIdx = occludedWorkIndices[uOccludedBaseOffset + tid];
+    } else {
+        if (tid >= uint(uWorkCount)) {
+            return;
+        }
+        workIdx = uBaseWorkItem + tid;
+    }
+#else
+    if (tid >= uint(uWorkCount)) {
+        return;
+    }
+    workIdx = uBaseWorkItem + tid;
+#endif
+
+    WorkItem work = workItems[workIdx];
+    if (work.recordId >= uSectionRecordCapacity) {
+        return;
+    }
+
+    SectionRecord rec = sectionRecords[work.recordId];
+    ivec3 origin = rec.originAndBaseVertex.xyz;
+    int baseVertex = rec.originAndBaseVertex.w;
+    uint maxCmds = rec.count6AndMeta.y;
+    if (maxCmds == 0u) {
+        return;
+    }
+
+    vec3 localMin = unpackLocalBounds(rec.boundsAndCounts01.x);
+    vec3 localMax = unpackLocalBounds(rec.boundsAndCounts01.y);
+    vec3 relOrigin = vec3(origin - uCameraBlock) - uCameraFrac;
+    vec3 bminOrigin = relOrigin + localMin - vec3(0.25);
+    vec3 bmaxOrigin = relOrigin + localMax + vec3(0.25);
+
+    vec3 relReal = vec3(origin - uRealCameraBlock) - uRealCameraFrac;
+    vec3 bminReal = relReal + localMin;
+    vec3 bmaxReal = relReal + localMax;
+
+    bool visible = true;
+
+#ifdef USE_HIZ_TWO_PHASE
+    if (uCullPhase != 2) {
+#endif
+        if (uCircularEnabled != 0 || uFogCullEnabled != 0) {
+            vec3 clamped = clamp(vec3(0.0), bminReal, bmaxReal);
+            if (uCircularEnabled != 0) {
+                float horizDistSq = clamped.x * clamped.x + clamped.z * clamped.z;
+                if (horizDistSq > uMaxDistSq) {
+                    visible = false;
+                }
+            }
+            if (visible && uFogCullEnabled != 0) {
+                float distSq = dot(clamped, clamped);
+                if (distSq > uFogEndSq) {
+                    visible = false;
+                }
+            }
+        }
+
+        if (visible) {
+            visible = testFrustum(bminOrigin, bmaxOrigin);
+        }
+#ifdef USE_HIZ_TWO_PHASE
+    }
+#endif
+
+#ifdef USE_HIZ_OCCLUSION
+    if (visible) {
+        bool hiZVisible = testHiZ(origin, localMin, localMax);
+        if (!hiZVisible) {
+#ifdef USE_HIZ_TWO_PHASE
+            if (uCullPhase == 1) {
+                uint occSlot = atomicAdd(dispatchData[uDispatchSlotOffset + 3u], 1u);
+                if (occSlot < uMaxOccludedCount) {
+                    occludedWorkIndices[uOccludedBaseOffset + occSlot] = workIdx;
+                    uint neededGroups = (occSlot >> 6u) + 1u;
+                    atomicMax(dispatchData[uDispatchSlotOffset], neededGroups);
+                    return;
+                }
+            } else {
+                visible = false;
+            }
+#else
+            visible = false;
+#endif
+        }
+    }
+#endif
+
+    uint facingMask = visible ? computeFacingMask(bminReal, bmaxReal) : 0u;
+
+#ifdef USE_INDIRECT_COUNT
+    if (!visible || work.regionIdx >= uRegionCapacity) {
+        return;
+    }
+    uint countIdx = uRegionSliceOffset + work.regionIdx;
+    uint baseOut = uBaseOutputSlot + regionOutBase[countIdx];
+    uint cursor = 0u;
+    uint runStart = 0u;
+    uint runVerts = 0u;
+    bool inRun = false;
+    for (int b = 0; b < 7; b++) {
+        uint cnt = getBucketCount(rec, b);
+        bool bucketVisible = (facingMask & (1u << uint(b))) != 0u;
+        if (cnt > 0u) {
+            if (bucketVisible) {
+                if (!inRun) {
+                    runStart = cursor;
+                    runVerts = cnt;
+                    inRun = true;
+                } else {
+                    runVerts += cnt;
+                }
+            } else if (inRun) {
+                emitRunIndirect(countIdx, baseOut, origin, baseVertex, work.lightMask, runStart, runVerts);
+                inRun = false;
+                runVerts = 0u;
+            }
+            cursor += cnt;
+        }
+    }
+    if (inRun && runVerts > 0u) {
+        emitRunIndirect(countIdx, baseOut, origin, baseVertex, work.lightMask, runStart, runVerts);
+    }
+#else
+    uint fixedBase = uBaseOutputSlot + work.nonIndirectOutOffset;
+    uint emitted = 0u;
+    if (visible) {
+        uint cursor = 0u;
+        uint runStart = 0u;
+        uint runVerts = 0u;
+        bool inRun = false;
+        for (int b = 0; b < 7; b++) {
+            uint cnt = getBucketCount(rec, b);
+            bool bucketVisible = (facingMask & (1u << uint(b))) != 0u;
+            if (cnt > 0u) {
+                if (bucketVisible) {
+                    if (!inRun) {
+                        runStart = cursor;
+                        runVerts = cnt;
+                        inRun = true;
+                    } else {
+                        runVerts += cnt;
+                    }
+                } else if (inRun) {
+                    emitRunFixed(fixedBase, maxCmds, emitted, origin, baseVertex, work.lightMask, runStart, runVerts);
+                    inRun = false;
+                    runVerts = 0u;
+                }
+                cursor += cnt;
+            }
+        }
+        if (inRun && runVerts > 0u) {
+            emitRunFixed(fixedBase, maxCmds, emitted, origin, baseVertex, work.lightMask, runStart, runVerts);
+        }
+    }
+    for (uint z = emitted; z < maxCmds; z++) {
+        uint outSlot = fixedBase + z;
+        outCommands[outSlot].count = 0u;
+        outCommands[outSlot].instanceCount = 0u;
+        outCommands[outSlot].firstIndex = 0u;
+        outCommands[outSlot].baseVertex = 0;
+        outCommands[outSlot].baseInstance = outSlot;
+    }
+#endif
+}

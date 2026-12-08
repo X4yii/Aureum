@@ -11,6 +11,7 @@ public final class TranslucentIndexRingBuffer {
 
     private PersistentGlBuffer buffer = new PersistentGlBuffer();
     private int maxIndicesPerFrame;
+    private int maxIndicesCap = MAX_INDICES_PER_FRAME;
     private IntBuffer mappedInts;
     private int activeFrameSlot = 0;
     private int frameCursor = 0;
@@ -48,15 +49,23 @@ public final class TranslucentIndexRingBuffer {
         this.frameCursor = 0;
     }
 
+    public void setMaxIndicesCap(int cap) {
+        this.maxIndicesCap = Math.min(MAX_INDICES_PER_FRAME, Math.max(Math.max(6144, maxIndicesPerFrame), cap));
+    }
+
+    public int getMaxIndicesCap() {
+        return maxIndicesCap;
+    }
+
     public boolean canGrow() {
-        return maxIndicesPerFrame < MAX_INDICES_PER_FRAME;
+        return maxIndicesPerFrame < maxIndicesCap;
     }
 
     public void grow(int minIndicesPerFrame) {
         if (minIndicesPerFrame <= maxIndicesPerFrame || !canGrow()) {
             return;
         }
-        int next = (int) Math.min(MAX_INDICES_PER_FRAME, Math.max((long) minIndicesPerFrame, (long) maxIndicesPerFrame * 2L));
+        int next = (int) Math.min(maxIndicesCap, Math.max((long) minIndicesPerFrame, (long) maxIndicesPerFrame * 2L));
         try {
             allocateBuffer(next);
         } catch (RuntimeException e) {

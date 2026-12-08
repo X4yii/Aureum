@@ -4,17 +4,22 @@ import com.aureum.AureumMod;
 import com.aureum.api.IRenderExtension;
 import com.aureum.api.spi.SpiRegistry;
 import com.aureum.config.EngineConfig;
+import com.aureum.config.GpuCullingPolicy;
+import com.aureum.config.HardwareAutoConfigurator;
 import com.aureum.engine.backend.CameraState;
 import com.aureum.engine.backend.ChunkRenderBackend;
 import com.aureum.engine.backend.GLStateTracker;
 import com.aureum.engine.backend.RenderPassType;
-import com.aureum.engine.pipeline.FogStateController;
+import com.aureum.engine.backend.gl45.gpudriven.GpuCullPipeline;
+import com.aureum.engine.backend.gl45.gpudriven.GpuSectionTable;
+import com.aureum.engine.backend.gl45.gpudriven.HiZPyramid;
+import com.aureum.engine.culling.FrustumCuller;
+import com.aureum.engine.pipeline.CelestialTextureBinder;
 import com.aureum.features.dynamiclights.DynamicLightManager;
 import com.aureum.features.dynamiclights.GpuLightVolume;
 import com.aureum.features.dynamiclights.OpacityVolumeGrid;
 import com.aureum.features.dynamiclights.UniformLightBuffer;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.WorldClient;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
@@ -30,6 +35,9 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     private static final boolean DEBUG_GL = Boolean.getBoolean("aureum.debug");
 
     private final boolean useDsa;
+    private final boolean computeSupported;
+    private EngineConfig.DynamicLightMode dynamicLightMode;
+    private boolean smoothLighting = true;
     private final SharedIndexBuffer sharedIbo = new SharedIndexBuffer();
     private final PersistentRingBuffer ringBuffer = new PersistentRingBuffer(INITIAL_COMMANDS_PER_FRAME);
     private final TranslucentIndexRingBuffer translucentRingBuffer = new TranslucentIndexRingBuffer();
@@ -42,6 +50,23 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     private final RegionStorageManager regionStorage = new RegionStorageManager();
     private final MdiCommandBuilder commandBuilder = new MdiCommandBuilder();
     private final MdiCommandBuilder.PassDrawContext drawContext = new MdiCommandBuilder.PassDrawContext();
+    private final GpuCullPipeline gpuCullPipeline = new GpuCullPipeline();
+    private final GpuSectionTable gpuSectionTable = new GpuSectionTable();
+    private final HiZPyramid hiZPyramid = new HiZPyramid();
+    private final FrustumCuller frameFrustum = new FrustumCuller();
+
+    private GpuCullingPolicy.EffectiveMode effectiveCullingMode = GpuCullingPolicy.EffectiveMode.CPU;
+    private boolean supportsIndirectParameters = false;
+    private float cullMaxDistSq = Float.POSITIVE_INFINITY;
+    private float cullFogEndSq = Float.POSITIVE_INFINITY;
+    private boolean cullCircularEnabled = true;
+    private boolean cullFogEnabled = true;
+    private int mainFboId = -1;
+    private int mainFbWidth = 0;
+    private int mainFbHeight = 0;
+    private boolean frameOnMainFboResolved = false;
+    private boolean frameOnMainFbo = false;
+    private CameraState realCamera;
 
     private DynamicLightManager activeLightManager;
     private final float[] mvpMatrix = new float[16];
@@ -50,14 +75,125 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     private int staleSectionsDiscarded = 0;
     private boolean initialized = false;
     private boolean lightVolumeAvailable = false;
-    private int vramBudgetMb = 1536;
+    private boolean lightVolumeInitFailed = false;
+    private int vramBudgetMb = HardwareAutoConfigurator.VRAM_BALANCED_MB;
 
     public GL45MDIBackend() {
-        this(false);
+        this(false, true, EngineConfig.DynamicLightMode.FAST);
     }
 
     public GL45MDIBackend(boolean useDsa) {
+        this(useDsa, true, EngineConfig.DynamicLightMode.FAST);
+    }
+
+    public GL45MDIBackend(boolean useDsa, boolean computeSupported, EngineConfig.DynamicLightMode dynamicLightMode) {
         this.useDsa = useDsa;
+        this.computeSupported = computeSupported;
+        this.dynamicLightMode = dynamicLightMode != null ? dynamicLightMode : EngineConfig.DynamicLightMode.OFF;
+    }
+
+    @Override
+    public void setSmoothLighting(boolean smoothLighting) {
+        this.smoothLighting = smoothLighting;
+    }
+
+    @Override
+    public boolean isGpuDrivenTerrainActive() {
+        return initialized
+                && effectiveCullingMode != GpuCullingPolicy.EffectiveMode.CPU
+                && gpuCullPipeline.isReady()
+                && gpuSectionTable.isGlInitialized();
+    }
+
+    @Override
+    public void configureTerrainCulling(GpuCullingPolicy.Resolution resolution, boolean supportsIndirectParameters) {
+        this.supportsIndirectParameters = supportsIndirectParameters;
+        GpuCullingPolicy.EffectiveMode desired = resolution != null
+                ? resolution.effectiveMode()
+                : GpuCullingPolicy.EffectiveMode.CPU;
+        if (!computeSupported || desired == GpuCullingPolicy.EffectiveMode.CPU) {
+            this.effectiveCullingMode = GpuCullingPolicy.EffectiveMode.CPU;
+            if (initialized) {
+                syncManager.waitForAllSlots();
+                regionStorage.detachAllFromGpuSectionTable();
+                gpuSectionTable.destroy();
+                gpuCullPipeline.destroy();
+                hiZPyramid.destroy();
+            } else {
+                hiZPyramid.invalidate();
+            }
+            return;
+        }
+        if (initialized) {
+            if (!gpuCullPipeline.initialize(supportsIndirectParameters, regionStorage.computeActiveSectionCount())
+                    || !gpuSectionTable.initializeGl()) {
+                this.effectiveCullingMode = GpuCullingPolicy.EffectiveMode.CPU;
+                regionStorage.detachAllFromGpuSectionTable();
+                gpuSectionTable.destroy();
+                gpuCullPipeline.destroy();
+                hiZPyramid.destroy();
+                return;
+            }
+            regionStorage.syncAllToGpuSectionTable(gpuSectionTable);
+            if (desired == GpuCullingPolicy.EffectiveMode.GPU_HIZ) {
+                if (!hiZPyramid.initialize()) {
+                    desired = GpuCullingPolicy.EffectiveMode.GPU_COMPUTE;
+                }
+            } else if (hiZPyramid.isReady()) {
+                syncManager.waitForAllSlots();
+                hiZPyramid.destroy();
+            }
+        }
+        if (desired != this.effectiveCullingMode) {
+            hiZPyramid.invalidate();
+        }
+        this.effectiveCullingMode = desired;
+    }
+
+    @Override
+    public void setCullingParameters(float maxDistSq, float fogEndSq, boolean circularEnabled, boolean fogCullEnabled) {
+        this.cullMaxDistSq = maxDistSq;
+        this.cullFogEndSq = fogEndSq;
+        this.cullCircularEnabled = circularEnabled;
+        this.cullFogEnabled = fogCullEnabled;
+    }
+
+    @Override
+    public void setHeavyOpLimits(int maxRegionCreatesPerFrame, int maxVboGrowsPerFrame) {
+        regionStorage.setHeavyOpLimits(maxRegionCreatesPerFrame, maxVboGrowsPerFrame);
+    }
+
+    @Override
+    public void setRealCamera(CameraState realCamera) {
+        this.realCamera = realCamera;
+    }
+
+    @Override
+    public void setMainFramebuffer(int fboId, int fbWidth, int fbHeight) {
+        this.mainFboId = fboId;
+        this.mainFbWidth = fbWidth;
+        this.mainFbHeight = fbHeight;
+    }
+
+    @Override
+    public void captureHiZDepth(int sourceFboId, int fbWidth, int fbHeight, CameraState camera) {
+        if (initialized && effectiveCullingMode == GpuCullingPolicy.EffectiveMode.GPU_HIZ && hiZPyramid.isReady()) {
+            hiZPyramid.captureAndBuild(sourceFboId, fbWidth, fbHeight, camera, mvpMatrix);
+        }
+    }
+
+    @Override
+    public void invalidateHiZ() {
+        hiZPyramid.invalidate();
+    }
+
+    @Override
+    public GpuCullingPolicy.EffectiveMode getEffectiveTerrainCullingMode() {
+        return effectiveCullingMode;
+    }
+
+    public void setDynamicLightMode(EngineConfig.DynamicLightMode mode) {
+        this.dynamicLightMode = mode != null ? mode : EngineConfig.DynamicLightMode.OFF;
     }
 
     @Override
@@ -71,9 +207,63 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     }
 
     @Override
+    public int getActiveSectionCount() {
+        return regionStorage.computeActiveSectionCount();
+    }
+
+    @Override
+    public long getUsedVramBytes() {
+        return regionStorage.computeUsedVramBytes();
+    }
+
+    @Override
+    public long getVramMutationVersion() {
+        return regionStorage.getVramMutationVersion();
+    }
+
+    @Override
     public void setVramBudgetMb(int vramBudgetMb) {
         this.vramBudgetMb = vramBudgetMb;
         regionStorage.setVramBudgetMb(vramBudgetMb);
+        applyRingBufferCapsForVram(vramBudgetMb);
+    }
+
+    private void applyRingBufferCapsForVram(int budgetMb) {
+        if (budgetMb <= HardwareAutoConfigurator.VRAM_CONSERVATIVE_MB) {
+            ringBuffer.setMaxCommandsCap(262_144);
+            translucentRingBuffer.setMaxIndicesCap(4_194_304);
+        } else if (budgetMb <= HardwareAutoConfigurator.VRAM_BALANCED_MB) {
+            ringBuffer.setMaxCommandsCap(524_288);
+            translucentRingBuffer.setMaxIndicesCap(8_388_608);
+        } else {
+            ringBuffer.setMaxCommandsCap(PersistentRingBuffer.MAX_COMMANDS_PER_FRAME);
+            translucentRingBuffer.setMaxIndicesCap(TranslucentIndexRingBuffer.MAX_INDICES_PER_FRAME);
+        }
+    }
+
+    private void ensureLightVolumeForMode(EngineConfig.DynamicLightMode mode) {
+        if (!initialized) {
+            return;
+        }
+        if (mode == EngineConfig.DynamicLightMode.OFF) {
+            if (lightVolumeAvailable) {
+                syncManager.waitForAllSlots();
+                lightVolume.destroy();
+                lightVolumeAvailable = false;
+            }
+            return;
+        }
+        if (computeSupported && !lightVolumeAvailable && !lightVolumeInitFailed) {
+            try {
+                lightVolume.initialize();
+                lightVolumeAvailable = true;
+            } catch (Throwable t) {
+                AureumMod.LOGGER.warn("GPU dynamic light volume initialization failed; falling back to analytical lights.", t);
+                lightVolume.destroy();
+                lightVolumeAvailable = false;
+                lightVolumeInitFailed = true;
+            }
+        }
     }
 
     @Override
@@ -87,18 +277,39 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
             return;
         }
         try {
-            int stagingSlotBytes = vramBudgetMb <= 512 ? 4 * 1024 * 1024 : StagingUploadBuffer.DEFAULT_SLOT_BYTES;
+            int stagingSlotBytes = vramBudgetMb <= HardwareAutoConfigurator.VRAM_CONSERVATIVE_MB
+                    ? 4 * 1024 * 1024
+                    : StagingUploadBuffer.DEFAULT_SLOT_BYTES;
+            applyRingBufferCapsForVram(vramBudgetMb);
             sharedIbo.initialize(65536);
             ringBuffer.initialize();
             translucentRingBuffer.initialize();
             stagingBuffer.initialize(useDsa, stagingSlotBytes);
             lightUbo.initialize();
-            com.aureum.config.HardwareDetector.HardwareReport hw = AureumMod.getHardwareReport();
-            lightVolumeAvailable = hw == null || hw.supportsComputeShader();
-            if (lightVolumeAvailable) {
-                lightVolume.initialize();
+            lightVolumeAvailable = false;
+            lightVolumeInitFailed = false;
+            if (computeSupported && dynamicLightMode != EngineConfig.DynamicLightMode.OFF) {
+                try {
+                    lightVolume.initialize();
+                    lightVolumeAvailable = true;
+                } catch (Throwable t) {
+                    AureumMod.LOGGER.warn("GPU dynamic light volume initialization failed; falling back to analytical lights.", t);
+                    lightVolume.destroy();
+                    lightVolumeAvailable = false;
+                    lightVolumeInitFailed = true;
+                }
             }
-            shader.initialize(AureumMod.getConfig().dynamicLightMode, lightVolumeAvailable);
+            shader.initialize(dynamicLightMode, lightVolumeAvailable);
+            if (computeSupported && effectiveCullingMode != GpuCullingPolicy.EffectiveMode.CPU) {
+                if (!gpuCullPipeline.initialize(supportsIndirectParameters, 16384)
+                        || !gpuSectionTable.initializeGl()) {
+                    gpuSectionTable.destroy();
+                    gpuCullPipeline.destroy();
+                    effectiveCullingMode = GpuCullingPolicy.EffectiveMode.CPU;
+                } else if (effectiveCullingMode == GpuCullingPolicy.EffectiveMode.GPU_HIZ && !hiZPyramid.initialize()) {
+                    effectiveCullingMode = GpuCullingPolicy.EffectiveMode.GPU_COMPUTE;
+                }
+            }
             GL30.glBindVertexArray(0);
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
             GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0);
@@ -124,12 +335,9 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     @Override
     public void reloadShaders() {
         if (initialized) {
-            EngineConfig.DynamicLightMode mode = AureumMod.getConfig().dynamicLightMode;
-            if (mode == EngineConfig.DynamicLightMode.OFF && lightVolumeAvailable) {
-                lightVolume.invalidate();
-            }
+            ensureLightVolumeForMode(dynamicLightMode);
             try {
-                shader.initialize(mode, lightVolumeAvailable);
+                shader.initialize(dynamicLightMode, lightVolumeAvailable);
             } catch (RuntimeException e) {
                 AureumMod.LOGGER.error("Failed reloading chunk shaders; keeping previous compiled programs.", e);
             }
@@ -151,21 +359,36 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
             int camBlockX, int camBlockY, int camBlockZ,
             EngineConfig.DynamicLightMode mode
     ) {
-        if (initialized && lightVolumeAvailable) {
-            lightVolume.updateAndPropagate(world, manager, lightUbo, camBlockX, camBlockY, camBlockZ, mode);
+        EngineConfig.DynamicLightMode nextMode = mode != null ? mode : EngineConfig.DynamicLightMode.OFF;
+        boolean modeChanged = nextMode != this.dynamicLightMode;
+        this.dynamicLightMode = nextMode;
+        if (!initialized) {
+            return;
+        }
+        boolean wasAvailable = lightVolumeAvailable;
+        ensureLightVolumeForMode(this.dynamicLightMode);
+        if (modeChanged || wasAvailable != lightVolumeAvailable) {
+            try {
+                shader.initialize(this.dynamicLightMode, lightVolumeAvailable);
+            } catch (RuntimeException e) {
+                AureumMod.LOGGER.error("Failed updating chunk shaders after dynamic light mode change.", e);
+            }
+        }
+        if (lightVolumeAvailable) {
+            lightVolume.updateAndPropagate(world, manager, lightUbo, camBlockX, camBlockY, camBlockZ, this.dynamicLightMode);
         }
     }
 
     @Override
     public void markDynamicLightBlockDirty(WorldClient world, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
-        if (initialized && lightVolumeAvailable && AureumMod.getConfig().dynamicLightMode != EngineConfig.DynamicLightMode.OFF) {
+        if (initialized && lightVolumeAvailable && dynamicLightMode != EngineConfig.DynamicLightMode.OFF) {
             lightVolume.getOpacityGrid().markBlockRangeDirty(world, minX, minY, minZ, maxX, maxY, maxZ);
         }
     }
 
     @Override
     public void markDynamicLightChunkLoaded(WorldClient world, int chunkX, int chunkZ) {
-        if (initialized && lightVolumeAvailable && AureumMod.getConfig().dynamicLightMode != EngineConfig.DynamicLightMode.OFF) {
+        if (initialized && lightVolumeAvailable && dynamicLightMode != EngineConfig.DynamicLightMode.OFF) {
             lightVolume.getOpacityGrid().markChunkLoaded(world, chunkX, chunkZ);
         }
     }
@@ -173,6 +396,14 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     @Override
     public OpacityVolumeGrid getOpacityVolumeGrid() {
         return lightVolumeAvailable ? lightVolume.getOpacityGrid() : null;
+    }
+
+    @Override
+    public int sampleDynamicLightLightmapCoord(double x, double y, double z, boolean smoothLight) {
+        if (!initialized || !lightVolumeAvailable || dynamicLightMode == EngineConfig.DynamicLightMode.OFF) {
+            return 0;
+        }
+        return lightVolume.sampleReadbackLightmapCoord(x, y, z, smoothLight);
     }
 
     @Override
@@ -221,12 +452,27 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
 
     @Override
     public void finishVisibleCollection(CameraState camera) {
-        regionStorage.finishVisibleCollection(camera);
+        regionStorage.finishVisibleCollection(camera, !isGpuDrivenTerrainActive());
+    }
+
+    @Override
+    public void collectGpuDrivenVisibleRegions(
+            FrustumCuller frustum,
+            CameraState realCamera,
+            CameraState originCamera,
+            int renderDist,
+            boolean circularEnabled,
+            float effectiveFogEnd
+    ) {
+        this.realCamera = realCamera;
+        regionStorage.collectGpuDrivenVisibleRegions(
+                frustum, realCamera, originCamera, renderDist, circularEnabled, effectiveFogEnd, syncManager.getFrameNumber());
     }
 
     @Override
     public void setFrameMvp(float[] mvp) {
         System.arraycopy(mvp, 0, this.mvpMatrix, 0, 16);
+        frameFrustum.setFromMatrix(this.mvpMatrix);
     }
 
     @Override
@@ -271,6 +517,21 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
     }
 
     @Override
+    public boolean canAcceptUpload(long vertexBytes) {
+        if (!initialized) {
+            return false;
+        }
+        if (!regionStorage.canAcceptMoreHeavyOps()) {
+            return false;
+        }
+        return stagingBuffer.canFitInStaging(vertexBytes);
+    }
+
+    private GpuSectionTable activeGpuSectionTable() {
+        return gpuSectionTable.isGlInitialized() ? gpuSectionTable : null;
+    }
+
+    @Override
     public void uploadSection(int chunkX, int sectionY, int chunkZ, SectionMeshData mesh) {
         if (!initialized) {
             return;
@@ -278,7 +539,7 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
         regionStorage.uploadSection(
                 chunkX, sectionY, chunkZ, mesh, sharedIbo, stagingBuffer,
                 ringBuffer.getMetaBufferId(), translucentRingBuffer.getIboId(),
-                syncManager.getDeferFrameId(), useDsa
+                syncManager.getDeferFrameId(), useDsa, activeGpuSectionTable()
         );
     }
 
@@ -287,7 +548,7 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
         if (!initialized) {
             return;
         }
-        regionStorage.removeSection(chunkX, sectionY, chunkZ, syncManager.getDeferFrameId());
+        regionStorage.removeSection(chunkX, sectionY, chunkZ, syncManager.getDeferFrameId(), activeGpuSectionTable());
     }
 
     @Override
@@ -295,7 +556,7 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
         if (!initialized) {
             return;
         }
-        regionStorage.enforceVramBudget(camera, syncManager.getFrameNumber(), evictedSectionKeys);
+        regionStorage.enforceVramBudget(camera, syncManager.getFrameNumber(), evictedSectionKeys, activeGpuSectionTable());
     }
 
     @Override
@@ -309,28 +570,45 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
         if (!syncManager.waitForCurrentSlot()) {
             return;
         }
-        if (commandBuilder.consumeCommandOverflow() && ringBuffer.canGrow()) {
-            if (syncManager.waitForAllSlots()) {
+        boolean needRingGrow = commandBuilder.consumeCommandOverflow() && ringBuffer.canGrow();
+        boolean needGpuCullGrow = gpuCullPipeline.isReady() && gpuCullPipeline.needsGrowth();
+        int neededTranslucent = commandBuilder.consumeTranslucentOverflowNeededIndices();
+        boolean needTranslucentGrow = neededTranslucent > 0 && translucentRingBuffer.canGrow();
+        if ((needRingGrow || needGpuCullGrow || needTranslucentGrow) && syncManager.waitForAllSlots()) {
+            if (needRingGrow) {
                 ringBuffer.grow(ringBuffer.getMaxCommandsPerFrame() * 2);
                 regionStorage.rebindAllMetaBuffers(ringBuffer.getMetaBufferId());
             }
-        }
-        int neededTranslucent = commandBuilder.consumeTranslucentOverflowNeededIndices();
-        if (neededTranslucent > 0 && translucentRingBuffer.canGrow()) {
-            if (syncManager.waitForAllSlots()) {
+            if (needGpuCullGrow) {
+                gpuCullPipeline.growBuffersIfNeeded();
+            }
+            if (needTranslucentGrow) {
                 translucentRingBuffer.grow(Math.max(translucentRingBuffer.getMaxIndicesPerFrame() * 2, neededTranslucent));
                 regionStorage.rebindAllTranslucentIbos(translucentRingBuffer.getIboId());
             }
         }
 
+        frameOnMainFboResolved = false;
+        frameOnMainFbo = false;
         syncManager.beginFrame();
         commandBuilder.beginFrame();
+        regionStorage.beginFrame();
+        if (effectiveCullingMode == GpuCullingPolicy.EffectiveMode.GPU_HIZ) {
+            hiZPyramid.validateCameraContinuity(camera);
+        }
         int slot = syncManager.getCurrentFrameSlot();
         ringBuffer.beginFrame(slot);
         translucentRingBuffer.beginFrame(slot);
         stagingBuffer.beginFrame(slot);
         lightUbo.beginFrame(slot);
-        regionStorage.flushDeferredFrees(syncManager.getCompletedFrameId());
+        if (gpuCullPipeline.isReady()) {
+            gpuCullPipeline.beginFrame(slot);
+        }
+        long completedFrame = syncManager.getCompletedFrameId();
+        regionStorage.flushDeferredFrees(completedFrame);
+        if (gpuSectionTable.isGlInitialized()) {
+            gpuSectionTable.flushDeferredFrees(completedFrame);
+        }
     }
 
     @Override
@@ -386,6 +664,14 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
         float camFracY = (float) (camera.y() - camBlockY);
         float camFracZ = (float) (camera.z() - camBlockZ);
 
+        CameraState rCam = realCamera != null ? realCamera : camera;
+        int realCamBlockX = (int) Math.floor(rCam.x());
+        int realCamBlockY = (int) Math.floor(rCam.y());
+        int realCamBlockZ = (int) Math.floor(rCam.z());
+        float realCamFracX = (float) (rCam.x() - realCamBlockX);
+        float realCamFracY = (float) (rCam.y() - realCamBlockY);
+        float realCamFracZ = (float) (rCam.z() - realCamBlockZ);
+
         long frameNumber = syncManager.getFrameNumber();
         for (int i = 0, n = visibleRegions.size(); i < n; i++) {
             visibleRegions.get(i).lastUsedFrame = frameNumber;
@@ -396,15 +682,21 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
         int gridRelOx = opGrid.getOriginX() - camBlockX;
         int gridRelOy = opGrid.getOriginY() - camBlockY;
         int gridRelOz = opGrid.getOriginZ() - camBlockZ;
-        int smoothLight = Minecraft.getMinecraft().gameSettings.ambientOcclusion != 0 ? 1 : 0;
+        int smoothLight = smoothLighting ? 1 : 0;
 
         drawContext.set(
-                pass, camera, visibleRegions, ringBuffer, translucentRingBuffer, sharedIbo,
+                pass, camera, rCam, visibleRegions, ringBuffer, translucentRingBuffer, sharedIbo,
                 shader, activeLightManager, frameNumber, mvpMatrix,
                 camBlockX, camBlockY, camBlockZ, camFracX, camFracY, camFracZ,
+                realCamBlockX, realCamBlockY, realCamBlockZ, realCamFracX, realCamFracY, realCamFracZ,
                 gridRelOx, gridRelOy, gridRelOz, smoothLight,
                 alphaCutoff, fogMode, fogR, fogG, fogB, fogStart, fogEnd, fogDensity, hasLights
         );
+
+        boolean gpuDriven = isGpuDrivenTerrainActive();
+        if (gpuDriven && pass != RenderPassType.TRANSLUCENT) {
+            gpuSectionTable.flushToGpu(syncManager.getDeferFrameId());
+        }
 
         try (GLStateTracker.Scope ignored = GLStateTracker.pushMdiState()) {
             boolean boundLightTextures = false;
@@ -425,14 +717,67 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
                     }
                 }
                 if (shader.shouldBindCelestialTextures()) {
-                    FogStateController.bindCelestialTextures();
+                    CelestialTextureBinder.bind();
                     boundCelestialTextures = true;
                 }
 
                 if (pass == RenderPassType.TRANSLUCENT) {
-                    commandBuilder.renderReversePass(drawContext);
+                    commandBuilder.renderReversePass(
+                            drawContext,
+                            gpuDriven,
+                            frameFrustum,
+                            cullMaxDistSq,
+                            cullFogEndSq,
+                            cullCircularEnabled,
+                            cullFogEnabled
+                    );
+                } else if (gpuDriven) {
+                    if (!frameOnMainFboResolved || pass == RenderPassType.SOLID) {
+                        frameOnMainFbo = mainFboId >= 0
+                                && GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING) == mainFboId;
+                        frameOnMainFboResolved = true;
+                    }
+                    boolean onMainFbo = frameOnMainFbo;
+                    GpuCullingPolicy.EffectiveMode drawMode = (effectiveCullingMode == GpuCullingPolicy.EffectiveMode.GPU_HIZ && !onMainFbo)
+                            ? GpuCullingPolicy.EffectiveMode.GPU_COMPUTE
+                            : effectiveCullingMode;
+                    boolean allowTwoPhase = pass == RenderPassType.SOLID && onMainFbo;
+                    boolean dispatched = commandBuilder.renderForwardPassGpuDriven(
+                            drawContext,
+                            gpuSectionTable,
+                            gpuCullPipeline,
+                            hiZPyramid,
+                            drawMode,
+                            cullMaxDistSq,
+                            cullFogEndSq,
+                            cullCircularEnabled,
+                            cullFogEnabled,
+                            allowTwoPhase,
+                            onMainFbo ? mainFboId : -1,
+                            mainFbWidth,
+                            mainFbHeight
+                    );
+                    if (!dispatched) {
+                        commandBuilder.renderForwardPass(
+                                drawContext,
+                                true,
+                                frameFrustum,
+                                cullMaxDistSq,
+                                cullFogEndSq,
+                                cullCircularEnabled,
+                                cullFogEnabled
+                        );
+                    }
                 } else {
-                    commandBuilder.renderForwardPass(drawContext);
+                    commandBuilder.renderForwardPass(
+                            drawContext,
+                            false,
+                            null,
+                            Float.POSITIVE_INFINITY,
+                            Float.POSITIVE_INFINITY,
+                            false,
+                            false
+                    );
                 }
 
                 if (DEBUG_GL) {
@@ -443,7 +788,7 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
                 }
             } finally {
                 if (boundCelestialTextures) {
-                    FogStateController.unbindCelestialTextures();
+                    CelestialTextureBinder.unbind();
                 }
                 if (boundLightTextures) {
                     lightVolume.unbindTexturesForSampling();
@@ -490,10 +835,15 @@ public final class GL45MDIBackend implements ChunkRenderBackend {
         syncManager.waitForAllSlots();
         syncManager.destroy();
         regionStorage.destroy();
+        gpuSectionTable.destroy();
+        gpuCullPipeline.destroy();
+        hiZPyramid.destroy();
         stagingBuffer.destroy();
         translucentRingBuffer.destroy();
         ringBuffer.destroy();
         lightVolume.destroy();
+        lightVolumeAvailable = false;
+        lightVolumeInitFailed = false;
         lightUbo.destroy();
         sharedIbo.destroy();
         shader.destroy();

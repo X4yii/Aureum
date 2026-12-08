@@ -4,6 +4,12 @@ layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 layout(r8ui, binding = 0) readonly uniform uimage3D uOpacityImg;
 layout(r16f, binding = 1) readonly uniform image3D uLightIn;
 layout(r16f, binding = 2) writeonly uniform image3D uLightOut;
+layout(std430, binding = 3) writeonly buffer LightReadbackSSBO {
+    uint outReadback[];
+};
+
+uniform int uWriteReadback;
+uniform uint uReadbackBase;
 
 void main() {
     ivec3 gid = ivec3(gl_GlobalInvocationID);
@@ -12,9 +18,13 @@ void main() {
         return;
     }
 
+    uint linearIdx = uint((gid.z * dim.y + gid.y) * dim.x + gid.x);
     uint op = imageLoad(uOpacityImg, gid).r;
     if (op >= 15u) {
         imageStore(uLightOut, gid, vec4(0.0));
+        if (uWriteReadback != 0) {
+            outReadback[uReadbackBase + linearIdx] = 0u;
+        }
         return;
     }
 
@@ -30,4 +40,7 @@ void main() {
     float atten = max(1.0, float(op)) / 15.0;
     float prop = max(selfVal, max(0.0, nMax - atten));
     imageStore(uLightOut, gid, vec4(prop, 0.0, 0.0, 0.0));
+    if (uWriteReadback != 0) {
+        outReadback[uReadbackBase + linearIdx] = uint(clamp(round(prop * 240.0), 0.0, 240.0));
+    }
 }

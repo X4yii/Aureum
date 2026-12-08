@@ -1,0 +1,125 @@
+#version 430 core
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform sampler2D uSrcDepth;
+layout(r32f, binding = 0) writeonly uniform image2D uDstMip0;
+layout(r32f, binding = 1) writeonly uniform image2D uDstMip1;
+layout(r32f, binding = 2) writeonly uniform image2D uDstMip2;
+layout(r32f, binding = 3) writeonly uniform image2D uDstMip3;
+
+uniform ivec2 uSrcSize;
+uniform ivec2 uDstSize;
+uniform int uSrcMip;
+uniform int uIsCopyPass;
+uniform int uBatchMips;
+
+shared float sDepth0[16][16];
+shared float sDepth1[8][8];
+shared float sDepth2[4][4];
+
+void main() {
+    uint lx = gl_LocalInvocationID.x;
+    uint ly = gl_LocalInvocationID.y;
+    ivec2 dstCoord = ivec2(gl_GlobalInvocationID.xy);
+    bool inBounds = dstCoord.x < uDstSize.x && dstCoord.y < uDstSize.y;
+
+    float d0 = 0.0;
+    if (inBounds) {
+        if (uIsCopyPass != 0) {
+            ivec2 srcCoord = clamp(dstCoord, ivec2(0), uSrcSize - ivec2(1));
+            d0 = texelFetch(uSrcDepth, srcCoord, 0).r;
+        } else {
+            ivec2 base = dstCoord * 2;
+            ivec2 maxCoord = uSrcSize - ivec2(1);
+
+            float d00 = texelFetch(uSrcDepth, min(base + ivec2(0, 0), maxCoord), uSrcMip).r;
+            float d10 = texelFetch(uSrcDepth, min(base + ivec2(1, 0), maxCoord), uSrcMip).r;
+            float d01 = texelFetch(uSrcDepth, min(base + ivec2(0, 1), maxCoord), uSrcMip).r;
+            float d11 = texelFetch(uSrcDepth, min(base + ivec2(1, 1), maxCoord), uSrcMip).r;
+            d0 = max(max(d00, d10), max(d01, d11));
+
+            bool extraX = (uSrcSize.x & 1) != 0 && (dstCoord.x == uDstSize.x - 1);
+            bool extraY = (uSrcSize.y & 1) != 0 && (dstCoord.y == uDstSize.y - 1);
+
+            if (extraX) {
+                float d20 = texelFetch(uSrcDepth, min(base + ivec2(2, 0), maxCoord), uSrcMip).r;
+                float d21 = texelFetch(uSrcDepth, min(base + ivec2(2, 1), maxCoord), uSrcMip).r;
+                d0 = max(d0, max(d20, d21));
+            }
+            if (extraY) {
+                float d02 = texelFetch(uSrcDepth, min(base + ivec2(0, 2), maxCoord), uSrcMip).r;
+                float d12 = texelFetch(uSrcDepth, min(base + ivec2(1, 2), maxCoord), uSrcMip).r;
+                d0 = max(d0, max(d02, d12));
+            }
+            if (extraX && extraY) {
+                float d22 = texelFetch(uSrcDepth, min(base + ivec2(2, 2), maxCoord), uSrcMip).r;
+                d0 = max(d0, d22);
+            }
+        }
+        imageStore(uDstMip0, dstCoord, vec4(d0, 0.0, 0.0, 0.0));
+    }
+
+    if (uBatchMips <= 1) {
+        return;
+    }
+
+    sDepth0[ly][lx] = d0;
+    barrier();
+
+    if ((lx & 1u) == 0u && (ly & 1u) == 0u) {
+        ivec2 dst1 = dstCoord >> 1;
+        ivec2 size1 = uDstSize >> 1;
+        float d1 = 0.0;
+        if (dst1.x < size1.x && dst1.y < size1.y) {
+            d1 = max(
+                max(sDepth0[ly][lx], sDepth0[ly][lx + 1u]),
+                max(sDepth0[ly + 1u][lx], sDepth0[ly + 1u][lx + 1u])
+            );
+            imageStore(uDstMip1, dst1, vec4(d1, 0.0, 0.0, 0.0));
+        }
+        sDepth1[ly >> 1u][lx >> 1u] = d1;
+    }
+
+    if (uBatchMips <= 2) {
+        return;
+    }
+
+    barrier();
+
+    if ((lx & 3u) == 0u && (ly & 3u) == 0u) {
+        ivec2 dst2 = dstCoord >> 2;
+        ivec2 size2 = uDstSize >> 2;
+        uint sx = lx >> 1u;
+        uint sy = ly >> 1u;
+        float d2 = 0.0;
+        if (dst2.x < size2.x && dst2.y < size2.y) {
+            d2 = max(
+                max(sDepth1[sy][sx], sDepth1[sy][sx + 1u]),
+                max(sDepth1[sy + 1u][sx], sDepth1[sy + 1u][sx + 1u])
+            );
+            imageStore(uDstMip2, dst2, vec4(d2, 0.0, 0.0, 0.0));
+        }
+        sDepth2[ly >> 2u][lx >> 2u] = d2;
+    }
+
+    if (uBatchMips <= 3) {
+        return;
+    }
+
+    barrier();
+
+    if ((lx & 7u) == 0u && (ly & 7u) == 0u) {
+        ivec2 dst3 = dstCoord >> 3;
+        ivec2 size3 = uDstSize >> 3;
+        if (dst3.x < size3.x && dst3.y < size3.y) {
+            uint sx = lx >> 2u;
+            uint sy = ly >> 2u;
+            float d3 = max(
+                max(sDepth2[sy][sx], sDepth2[sy][sx + 1u]),
+                max(sDepth2[sy + 1u][sx], sDepth2[sy + 1u][sx + 1u])
+            );
+            imageStore(uDstMip3, dst3, vec4(d3, 0.0, 0.0, 0.0));
+        }
+    }
+}

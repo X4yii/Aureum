@@ -10,7 +10,6 @@ import java.nio.ShortBuffer;
 public final class SharedIndexBuffer {
     public static final int MAX_QUADS = 16_383;
     public static final int MAX_VERTICES = MAX_QUADS * 4;
-    private static final boolean DEBUG_GL_ERRORS = Boolean.getBoolean("aureum.debug.glErrors");
 
     private int iboId;
     private int capacityQuads;
@@ -41,24 +40,22 @@ public final class SharedIndexBuffer {
                 buf.put((short) (v0 + 2)).put((short) (v0 + 3)).put((short) v0);
             }
             buf.flip();
-            if (DEBUG_GL_ERRORS) {
-                while (GL11.glGetError() != GL11.GL_NO_ERROR) {
-                }
+            while (GL11.glGetError() != GL11.GL_NO_ERROR) {
             }
+            int prevCopyWrite = GL11.glGetInteger(GL31.GL_COPY_WRITE_BUFFER);
             GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, iboId);
-            GL15.glBufferData(GL31.GL_COPY_WRITE_BUFFER, buf, GL15.GL_STATIC_DRAW);
-            if (DEBUG_GL_ERRORS) {
+            try {
+                GL15.glBufferData(GL31.GL_COPY_WRITE_BUFFER, buf, GL15.GL_STATIC_DRAW);
                 int err = GL11.glGetError();
                 if (err == GL11.GL_NO_ERROR) {
                     capacityQuads = newQuads;
                 } else {
                     com.aureum.AureumMod.LOGGER.error("SharedIndexBuffer resize to {} quads failed (GL error 0x{})", newQuads, Integer.toHexString(err));
                 }
-            } else {
-                capacityQuads = newQuads;
+            } finally {
+                GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, prevCopyWrite);
             }
         } finally {
-            GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, 0);
             MemoryUtil.memFree(buf);
         }
     }

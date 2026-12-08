@@ -38,6 +38,21 @@ public final class StagingUploadBuffer {
         this.slotCursor = 0;
     }
 
+    public int getRemainingSlotBytes() {
+        return Math.max(0, slotBytes - slotCursor);
+    }
+
+    public boolean canFitInStaging(long byteSize) {
+        if (byteSize <= 0L) {
+            return true;
+        }
+        long aligned = (byteSize + 15L) & ~15L;
+        return buffer.isAllocated()
+                && aligned > 0L
+                && aligned <= slotBytes
+                && (long) slotCursor + aligned <= slotBytes;
+    }
+
     public void uploadToVbo(int dstVboId, long dstByteOffset, long srcAddress, long byteSize) {
         if (byteSize <= 0L) {
             return;
@@ -56,17 +71,23 @@ public final class StagingUploadBuffer {
             } else {
                 GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, buffer.getBufferId());
                 GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, dstVboId);
-                GL31.glCopyBufferSubData(GL31.GL_COPY_READ_BUFFER, GL31.GL_COPY_WRITE_BUFFER, ringByteOffset, dstByteOffset, byteSize);
-                GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, 0);
-                GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, 0);
+                try {
+                    GL31.glCopyBufferSubData(GL31.GL_COPY_READ_BUFFER, GL31.GL_COPY_WRITE_BUFFER, ringByteOffset, dstByteOffset, byteSize);
+                } finally {
+                    GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, 0);
+                    GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, 0);
+                }
             }
             slotCursor += alignedSize;
         } else if (useDsa) {
             GL45.nglNamedBufferSubData(dstVboId, dstByteOffset, byteSize, srcAddress);
         } else {
             GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, dstVboId);
-            GL15.nglBufferSubData(GL31.GL_COPY_WRITE_BUFFER, dstByteOffset, byteSize, srcAddress);
-            GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, 0);
+            try {
+                GL15.nglBufferSubData(GL31.GL_COPY_WRITE_BUFFER, dstByteOffset, byteSize, srcAddress);
+            } finally {
+                GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, 0);
+            }
         }
     }
 

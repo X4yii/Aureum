@@ -64,6 +64,9 @@ public final class GlShaderUtils {
 
     public static int compileShader(int type, String src) {
         int id = GL20.glCreateShader(type);
+        if (id == 0) {
+            throw new IllegalStateException("glCreateShader(" + type + ") returned 0");
+        }
         GL20.glShaderSource(id, src);
         GL20.glCompileShader(id);
         if (GL20.glGetShaderi(id, GL20.GL_COMPILE_STATUS) == GL11.GL_FALSE) {
@@ -97,6 +100,8 @@ public final class GlShaderUtils {
             throw new IllegalStateException("Failed to link shader program: " + log);
         }
 
+        GL20.glDetachShader(programId, vert);
+        GL20.glDetachShader(programId, frag);
         GL20.glDeleteShader(vert);
         GL20.glDeleteShader(frag);
         return programId;
@@ -115,6 +120,7 @@ public final class GlShaderUtils {
             throw new IllegalStateException("Failed to link compute program: " + log);
         }
 
+        GL20.glDetachShader(programId, comp);
         GL20.glDeleteShader(comp);
         return programId;
     }
