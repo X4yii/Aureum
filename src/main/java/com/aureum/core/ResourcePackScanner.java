@@ -19,6 +19,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
@@ -28,7 +29,7 @@ import java.util.zip.ZipFile;
 public final class ResourcePackScanner {
     private static final Field PACK_FILE_FIELD = findPackFileField();
     private static final Field DEFAULT_PACKS_FIELD = findDefaultPacksField();
-    private static final Map<Class<?>, Field> WRAPPER_PACK_FIELDS = new ConcurrentHashMap<>();
+    private static final Map<Class<?>, Optional<Field>> WRAPPER_PACK_FIELDS = new ConcurrentHashMap<>();
     private static final Map<String, CachedPackIndex> PACK_CACHE = new ConcurrentHashMap<>();
 
     private record CachedPackIndex(long lastModified, long size, List<String> paths) {
@@ -70,18 +71,19 @@ public final class ResourcePackScanner {
             if (current instanceof AbstractResourcePack) {
                 return current;
             }
-            Field inner = WRAPPER_PACK_FIELDS.computeIfAbsent(current.getClass(), cls -> {
+            Optional<Field> innerOpt = WRAPPER_PACK_FIELDS.computeIfAbsent(current.getClass(), cls -> {
                 for (Field f : cls.getDeclaredFields()) {
                     if (IResourcePack.class.isAssignableFrom(f.getType())) {
                         f.setAccessible(true);
-                        return f;
+                        return Optional.of(f);
                     }
                 }
-                return null;
+                return Optional.empty();
             });
-            if (inner == null) {
+            if (innerOpt.isEmpty()) {
                 return current;
             }
+            Field inner = innerOpt.get();
             try {
                 Object next = inner.get(current);
                 if (next instanceof IResourcePack nextPack && nextPack != current) {

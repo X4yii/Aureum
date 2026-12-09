@@ -69,10 +69,12 @@ public final class TranslucentIndexSorter {
             outIndices[out + 4] = v0 + 3;
             outIndices[out + 5] = v0;
         }
+        scratch.trimIfOversized(quadCount);
         return needed;
     }
 
     private static final class SortScratch {
+        private static final int MAX_RETAINED_QUADS = 8192;
         int[] order = new int[256];
         float[] distSq = new float[256];
 
@@ -81,6 +83,13 @@ public final class TranslucentIndexSorter {
                 int next = Math.max(quads, order.length * 2);
                 order = new int[next];
                 distSq = new float[next];
+            }
+        }
+
+        void trimIfOversized(int lastQuads) {
+            if (order.length > MAX_RETAINED_QUADS && lastQuads < MAX_RETAINED_QUADS / 2) {
+                order = new int[1024];
+                distSq = new float[1024];
             }
         }
     }

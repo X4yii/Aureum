@@ -1,7 +1,7 @@
 package com.aureum.engine.culling;
 
-import com.aureum.api.spi.SpiRegistry;
 import com.aureum.api.spi.IOcclusionHintProvider;
+import com.aureum.api.spi.SpiRegistry;
 import com.aureum.engine.EngineConstants;
 import com.aureum.engine.backend.CameraState;
 import com.aureum.engine.meshing.FacingBucket;
@@ -9,6 +9,8 @@ import com.aureum.engine.meshing.FacingBucket;
 import java.util.Arrays;
 
 public final class HierarchicalVisibilityCuller {
+    public static final float FOG_CULL_PADDING = 16.0f;
+
     private static final int GRID_Y = EngineConstants.WORLD_SECTIONS_Y;
     private static final int REGION_SHIFT_X = EngineConstants.REGION_SHIFT_X;
     private static final int REGION_SHIFT_Y = EngineConstants.REGION_SHIFT_Y;
@@ -18,11 +20,15 @@ public final class HierarchicalVisibilityCuller {
     private static final int REGION_SIZE_Z = 1 << REGION_SHIFT_Z;
     private static final int REGIONS_Y = GRID_Y >>> REGION_SHIFT_Y;
     private static final float FRUSTUM_OVERSIZE_MARGIN = 0.25f;
-    private static final float FOG_CULL_PADDING = 16.0f;
 
     private static final int ALL_FACES_MASK = 0x3F;
     private static final int STATE_EMITTED = 0x40;
     private static final int STATE_IN_QUEUE = 0x80;
+
+    private static final byte REG_UNKNOWN = 0;
+    private static final byte REG_OUTSIDE = 1;
+    private static final byte REG_INTERSECT = 2;
+    private static final byte REG_INSIDE = 3;
 
     private static final int[] DIR_DX = {0, 0, -1, 1, 0, 0};
     private static final int[] DIR_DY = {0, 0, 0, 0, -1, 1};
@@ -30,6 +36,7 @@ public final class HierarchicalVisibilityCuller {
 
     private byte[] nodeState = new byte[0];
     private byte[] seenInMask = new byte[0];
+    private byte[] regionFrustumCache = new byte[0];
     private int[] queue = new int[0];
 
     public int collectVisibleSections(
@@ -116,13 +123,27 @@ public final class HierarchicalVisibilityCuller {
         int rawStartSy = camera.sectionY();
         int startCz = camera.chunkZ();
         int minCx = startCx - radius;
+        int maxCx = startCx + radius;
         int minCz = startCz - radius;
+        int maxCz = startCz + radius;
         int dimXZ = radius * 2 + 1;
         int layerStride = dimXZ * dimXZ;
         int gridSize = layerStride * GRID_Y;
-        ensureBuffers(gridSize);
+
+        int minRegX = minCx >> REGION_SHIFT_X;
+        int maxRegX = maxCx >> REGION_SHIFT_X;
+        int minRegZ = minCz >> REGION_SHIFT_Z;
+        int maxRegZ = maxCz >> REGION_SHIFT_Z;
+        int regDimX = maxRegX - minRegX + 1;
+        int regDimZ = maxRegZ - minRegZ + 1;
+        int regGridSize = REGIONS_Y * regDimZ * regDimX;
+
+        ensureBuffers(gridSize, regGridSize);
         Arrays.fill(nodeState, 0, gridSize, (byte) 0);
         Arrays.fill(seenInMask, 0, gridSize, (byte) 0);
+        if (frustum != null) {
+            Arrays.fill(regionFrustumCache, 0, regGridSize, REG_UNKNOWN);
+        }
 
         double camX = camera.x();
         double camY = camera.y();
@@ -131,11 +152,16 @@ public final class HierarchicalVisibilityCuller {
         double fCamY = fCam.y();
         double fCamZ = fCam.z();
         float sectionSpan = EngineConstants.SECTION_SIZE + FRUSTUM_OVERSIZE_MARGIN * 2.0f;
+        float regionSpanX = (REGION_SIZE_X << 4) + FRUSTUM_OVERSIZE_MARGIN * 2.0f;
+        float regionSpanY = (REGION_SIZE_Y << 4) + FRUSTUM_OVERSIZE_MARGIN * 2.0f;
+        float regionSpanZ = (REGION_SIZE_Z << 4) + FRUSTUM_OVERSIZE_MARGIN * 2.0f;
 
         int queueMask = queue.length - 1;
         int head = 0;
         int tail = 0;
         int visibleCount = 0;
+        int lastRegIdx = -1;
+        byte lastRegClass = REG_UNKNOWN;
 
         boolean startInsideWorld = rawStartSy >= 0 && rawStartSy < GRID_Y;
         int startSyVirtual = startInsideWorld ? rawStartSy : (rawStartSy >= GRID_Y ? GRID_Y : -1);
@@ -147,7 +173,7 @@ public final class HierarchicalVisibilityCuller {
             startIdx = (rawStartSy * dimXZ + localZ) * dimXZ + localX;
             seenInMask[startIdx] = (byte) ALL_FACES_MASK;
             nodeState[startIdx] = (byte) (ALL_FACES_MASK | STATE_EMITTED | STATE_IN_QUEUE);
-            queue[tail] = startIdx;
+            queue[tail] = (rawStartSy << 20) | (localZ << 10) | localX;
             tail = (tail + 1) & queueMask;
             if (!hints.isSectionKnownOccludedOrEmpty(startCx, rawStartSy, startCz)) {
                 int facingMask = FacingBucket.computeVisibleMask(camX, camY, camZ, startCx, rawStartSy, startCz);
@@ -157,12 +183,11 @@ public final class HierarchicalVisibilityCuller {
         } else {
             int seedSy = rawStartSy >= GRID_Y ? (GRID_Y - 1) : 0;
             int seedInBit = 1 << (rawStartSy >= GRID_Y ? SectionVisibility.UP : SectionVisibility.DOWN);
+            int seedRegY = seedSy >>> REGION_SHIFT_Y;
             float sMinY = (float) ((seedSy << 4) - fCamY) - FRUSTUM_OVERSIZE_MARGIN;
             float sFogMinY = (float) ((seedSy << 4) - camY);
             float sDy = sFogMinY > 0.0f ? sFogMinY : (sFogMinY + 16.0f < 0.0f ? -(sFogMinY + 16.0f) : 0.0f);
             float sDySq = sDy * sDy;
-            int maxCx = startCx + radius;
-            int maxCz = startCz + radius;
             for (int cz = minCz; cz <= maxCz; cz++) {
                 int dz = cz - startCz;
                 int dzSq = dz * dz;
@@ -172,6 +197,8 @@ public final class HierarchicalVisibilityCuller {
                 float sDyzSq = sDySq + sDz * sDz;
                 int localZ = cz - minCz;
                 int rowBase = (seedSy * dimXZ + localZ) * dimXZ;
+                int regZ = cz >> REGION_SHIFT_Z;
+                int regRowBase = (seedRegY * regDimZ + (regZ - minRegZ)) * regDimX;
                 for (int cx = minCx; cx <= maxCx; cx++) {
                     if (enableCircularDistance) {
                         int dx = cx - startCx;
@@ -187,15 +214,38 @@ public final class HierarchicalVisibilityCuller {
                         }
                     }
                     if (frustum != null) {
-                        float sMinX = (float) ((cx << 4) - fCamX) - FRUSTUM_OVERSIZE_MARGIN;
-                        if (!frustum.isBoxVisible(sMinX, sMinY, sMinZ, sMinX + sectionSpan, sMinY + sectionSpan, sMinZ + sectionSpan)) {
+                        int regX = cx >> REGION_SHIFT_X;
+                        int regIdx = regRowBase + (regX - minRegX);
+                        byte regClass;
+                        if (regIdx == lastRegIdx) {
+                            regClass = lastRegClass;
+                        } else {
+                            regClass = regionFrustumCache[regIdx];
+                            if (regClass == REG_UNKNOWN) {
+                                regClass = classifyRegion(
+                                        frustum, regX, seedRegY, regZ, fCamX, fCamY, fCamZ,
+                                        regionSpanX, regionSpanY, regionSpanZ
+                                );
+                                regionFrustumCache[regIdx] = regClass;
+                            }
+                            lastRegIdx = regIdx;
+                            lastRegClass = regClass;
+                        }
+                        if (regClass == REG_OUTSIDE) {
                             continue;
                         }
+                        if (regClass == REG_INTERSECT) {
+                            float sMinX = (float) ((cx << 4) - fCamX) - FRUSTUM_OVERSIZE_MARGIN;
+                            if (!frustum.isBoxVisible(sMinX, sMinY, sMinZ, sMinX + sectionSpan, sMinY + sectionSpan, sMinZ + sectionSpan)) {
+                                continue;
+                            }
+                        }
                     }
-                    int idx = rowBase + (cx - minCx);
+                    int localX = cx - minCx;
+                    int idx = rowBase + localX;
                     seenInMask[idx] = (byte) seedInBit;
                     nodeState[idx] = (byte) (seedInBit | STATE_EMITTED | STATE_IN_QUEUE);
-                    queue[tail] = idx;
+                    queue[tail] = (seedSy << 20) | (localZ << 10) | localX;
                     tail = (tail + 1) & queueMask;
                     if (!hints.isSectionKnownOccludedOrEmpty(cx, seedSy, cz)) {
                         int facingMask = FacingBucket.computeVisibleMask(camX, camY, camZ, cx, seedSy, cz);
@@ -207,8 +257,13 @@ public final class HierarchicalVisibilityCuller {
         }
 
         while (head != tail) {
-            int idx = queue[head];
+            int packed = queue[head];
             head = (head + 1) & queueMask;
+
+            int sy = packed >>> 20;
+            int localZ = (packed >>> 10) & 0x3FF;
+            int localX = packed & 0x3FF;
+            int idx = (sy * dimXZ + localZ) * dimXZ + localX;
 
             int state = nodeState[idx] & 0xFF;
             int pendingIn = state & ALL_FACES_MASK;
@@ -217,10 +272,6 @@ public final class HierarchicalVisibilityCuller {
                 continue;
             }
 
-            int sy = idx / layerStride;
-            int rem = idx - sy * layerStride;
-            int localZ = rem / dimXZ;
-            int localX = rem - localZ * dimXZ;
             int cx = minCx + localX;
             int cz = minCz + localZ;
 
@@ -271,14 +322,50 @@ public final class HierarchicalVisibilityCuller {
                 if ((nState & STATE_EMITTED) == 0) {
                     int nCx = minCx + nLocalX;
                     int nCz = minCz + nLocalZ;
-                    if (!passesSpatialBounds(
+                    if (!passesDistanceBounds(
                             nCx, nSy, nCz, startCx, startCz,
-                            camX, camY, camZ, fCamX, fCamY, fCamZ,
-                            maxDistSq, enableCircularDistance, applyFogCull, fogMaxDistSq,
-                            frustum, sectionSpan
+                            camX, camY, camZ,
+                            maxDistSq, enableCircularDistance, applyFogCull, fogMaxDistSq
                     )) {
                         seenInMask[nIdx] = (byte) ALL_FACES_MASK;
                         continue;
+                    }
+                    if (frustum != null) {
+                        int regX = nCx >> REGION_SHIFT_X;
+                        int regY = nSy >>> REGION_SHIFT_Y;
+                        int regZ = nCz >> REGION_SHIFT_Z;
+                        int regIdx = (regY * regDimZ + (regZ - minRegZ)) * regDimX + (regX - minRegX);
+                        byte regClass;
+                        if (regIdx == lastRegIdx) {
+                            regClass = lastRegClass;
+                        } else {
+                            regClass = regionFrustumCache[regIdx];
+                            if (regClass == REG_UNKNOWN) {
+                                regClass = classifyRegion(
+                                        frustum, regX, regY, regZ, fCamX, fCamY, fCamZ,
+                                        regionSpanX, regionSpanY, regionSpanZ
+                                );
+                                regionFrustumCache[regIdx] = regClass;
+                            }
+                            lastRegIdx = regIdx;
+                            lastRegClass = regClass;
+                        }
+                        if (regClass == REG_OUTSIDE) {
+                            seenInMask[nIdx] = (byte) ALL_FACES_MASK;
+                            continue;
+                        }
+                        if (regClass == REG_INTERSECT) {
+                            float sMinX = (float) ((nCx << 4) - fCamX) - FRUSTUM_OVERSIZE_MARGIN;
+                            float sMinY = (float) ((nSy << 4) - fCamY) - FRUSTUM_OVERSIZE_MARGIN;
+                            float sMinZ = (float) ((nCz << 4) - fCamZ) - FRUSTUM_OVERSIZE_MARGIN;
+                            if (!frustum.isBoxVisible(
+                                    sMinX, sMinY, sMinZ,
+                                    sMinX + sectionSpan, sMinY + sectionSpan, sMinZ + sectionSpan
+                            )) {
+                                seenInMask[nIdx] = (byte) ALL_FACES_MASK;
+                                continue;
+                            }
+                        }
                     }
                     nState |= STATE_EMITTED;
                     if (!hints.isSectionKnownOccludedOrEmpty(nCx, nSy, nCz)) {
@@ -292,13 +379,32 @@ public final class HierarchicalVisibilityCuller {
                 nState |= entryFaceBit;
                 if ((nState & STATE_IN_QUEUE) == 0) {
                     nState |= STATE_IN_QUEUE;
-                    queue[tail] = nIdx;
+                    queue[tail] = (nSy << 20) | (nLocalZ << 10) | nLocalX;
                     tail = (tail + 1) & queueMask;
                 }
                 nodeState[nIdx] = (byte) nState;
             }
         }
         return visibleCount;
+    }
+
+    private static byte classifyRegion(
+            FrustumCuller frustum,
+            int regX, int regY, int regZ,
+            double fCamX, double fCamY, double fCamZ,
+            float regionSpanX, float regionSpanY, float regionSpanZ
+    ) {
+        float rMinX = (float) (((long) regX << (REGION_SHIFT_X + 4)) - fCamX) - FRUSTUM_OVERSIZE_MARGIN;
+        float rMinY = (float) (((long) regY << (REGION_SHIFT_Y + 4)) - fCamY) - FRUSTUM_OVERSIZE_MARGIN;
+        float rMinZ = (float) (((long) regZ << (REGION_SHIFT_Z + 4)) - fCamZ) - FRUSTUM_OVERSIZE_MARGIN;
+        int cls = frustum.classifyBox(
+                rMinX, rMinY, rMinZ,
+                rMinX + regionSpanX, rMinY + regionSpanY, rMinZ + regionSpanZ
+        );
+        if (cls == FrustumCuller.OUTSIDE) {
+            return REG_OUTSIDE;
+        }
+        return cls == FrustumCuller.INSIDE ? REG_INSIDE : REG_INTERSECT;
     }
 
     private static int computeMonotoneOutMask(int cx, int sy, int cz, int startCx, int startSy, int startCz) {
@@ -324,17 +430,14 @@ public final class HierarchicalVisibilityCuller {
         return mask;
     }
 
-    private static boolean passesSpatialBounds(
+    private static boolean passesDistanceBounds(
             int cx, int sy, int cz,
             int startCx, int startCz,
             double camX, double camY, double camZ,
-            double fCamX, double fCamY, double fCamZ,
             float maxDistSq,
             boolean enableCircularDistance,
             boolean applyFogCull,
-            float fogMaxDistSq,
-            FrustumCuller frustum,
-            float sectionSpan
+            float fogMaxDistSq
     ) {
         if (enableCircularDistance) {
             int dx = cx - startCx;
@@ -354,19 +457,10 @@ public final class HierarchicalVisibilityCuller {
                 return false;
             }
         }
-        if (frustum != null) {
-            float sMinX = (float) ((cx << 4) - fCamX) - FRUSTUM_OVERSIZE_MARGIN;
-            float sMinY = (float) ((sy << 4) - fCamY) - FRUSTUM_OVERSIZE_MARGIN;
-            float sMinZ = (float) ((cz << 4) - fCamZ) - FRUSTUM_OVERSIZE_MARGIN;
-            return frustum.isBoxVisible(
-                    sMinX, sMinY, sMinZ,
-                    sMinX + sectionSpan, sMinY + sectionSpan, sMinZ + sectionSpan
-            );
-        }
         return true;
     }
 
-    private void ensureBuffers(int gridSize) {
+    private void ensureBuffers(int gridSize, int regGridSize) {
         if (nodeState.length < gridSize) {
             nodeState = new byte[gridSize];
             seenInMask = new byte[gridSize];
@@ -375,6 +469,9 @@ public final class HierarchicalVisibilityCuller {
                 pow2 <<= 1;
             }
             queue = new int[pow2];
+        }
+        if (regionFrustumCache.length < regGridSize) {
+            regionFrustumCache = new byte[regGridSize];
         }
     }
 

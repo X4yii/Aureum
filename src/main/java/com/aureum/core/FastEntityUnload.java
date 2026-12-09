@@ -7,6 +7,7 @@ import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
 import java.util.RandomAccess;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 public final class FastEntityUnload {
     private static volatile int externalModState = -1;
@@ -34,6 +35,9 @@ public final class FastEntityUnload {
         }
         ObjectOpenHashSet<Object> removeSet = new ObjectOpenHashSet<>(toRemove.size());
         removeSet.addAll(toRemove);
+        if (target instanceof CopyOnWriteArrayList) {
+            return target.removeAll(removeSet);
+        }
         if (!(target instanceof RandomAccess)) {
             boolean modified = false;
             Iterator<T> it = target.iterator();

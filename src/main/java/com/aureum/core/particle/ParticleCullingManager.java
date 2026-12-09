@@ -9,7 +9,6 @@ import net.minecraft.entity.Entity;
 import net.minecraft.util.math.AxisAlignedBB;
 
 public final class ParticleCullingManager {
-    private static final float PARTICLE_HALF_EXTENT = 0.75f;
     private static final double MIN_PARTICLE_DIST = 96.0;
     private static final int EMITTER_FX_LAYER = 3;
 
@@ -22,6 +21,15 @@ public final class ParticleCullingManager {
     private static double cachedMaxDistSq = MIN_PARTICLE_DIST * MIN_PARTICLE_DIST;
 
     private ParticleCullingManager() {
+    }
+
+    public static void reset() {
+        cachedActive = false;
+        cachedFrustum = null;
+        renderedCount = 0;
+        culledCount = 0;
+        lastFrameRendered = 0;
+        lastFrameCulled = 0;
     }
 
     public static void beginFrame() {
@@ -82,6 +90,10 @@ public final class ParticleCullingManager {
             return true;
         }
         AxisAlignedBB box = particle.getBoundingBox();
+        if (box == null) {
+            renderedCount++;
+            return true;
+        }
         double minX = box.minX;
         double minY = box.minY;
         double minZ = box.minZ;
@@ -113,20 +125,6 @@ public final class ParticleCullingManager {
             culledCount++;
         }
         return visible;
-    }
-
-    public static boolean isParticleVisible(
-            double px, double py, double pz,
-            double camX, double camY, double camZ,
-            FrustumCuller frustum
-    ) {
-        return isParticleBoxVisible(
-                px - PARTICLE_HALF_EXTENT, py - PARTICLE_HALF_EXTENT, pz - PARTICLE_HALF_EXTENT,
-                px + PARTICLE_HALF_EXTENT, py + PARTICLE_HALF_EXTENT, pz + PARTICLE_HALF_EXTENT,
-                camX, camY, camZ,
-                MIN_PARTICLE_DIST * MIN_PARTICLE_DIST,
-                frustum
-        );
     }
 
     public static boolean isParticleBoxVisible(

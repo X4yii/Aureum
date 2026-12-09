@@ -2,52 +2,75 @@ package com.aureum.core.memory;
 
 import org.lwjgl.system.MemoryUtil;
 
+import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.concurrent.atomic.LongAdder;
 
 public final class OffHeapArenaManager implements AutoCloseable {
-    public static final int DEFAULT_SLAB_BYTES = 16 * 1024 * 1024;
-    public static final long DEFAULT_MAX_RETAINED_BYTES = 128L * 1024L * 1024L;
+    public static final long DEFAULT_MAX_RETAINED_BYTES = 64L * 1024L * 1024L;
+    public static final long CONSERVATIVE_MAX_RETAINED_BYTES = 32L * 1024L * 1024L;
+    public static final long BALANCED_MAX_RETAINED_BYTES = 64L * 1024L * 1024L;
+    public static final long GENEROUS_MAX_RETAINED_BYTES = 128L * 1024L * 1024L;
+    public static final long MIN_RETAINED_BYTES = 4096L;
+    public static final long MIN_SOFT_IN_USE_LIMIT_BYTES = 64L * 1024L * 1024L;
     public static final int ALIGNMENT = 16;
     private static final int MIN_CLASS_SHIFT = 4;
     private static final int CLASS_COUNT = 24;
     private static final int MAX_CLASS_BYTES = 1 << (MIN_CLASS_SHIFT + CLASS_COUNT - 1);
-    private static final int MAX_POOLED_PER_CLASS = 64;
+    private static final int MAX_POOLED_PER_CLASS = 256;
     private static final int MAX_ALLOC_BYTES = Integer.MAX_VALUE - (ALIGNMENT - 1);
 
     @SuppressWarnings("unchecked")
-    private final ConcurrentLinkedDeque<Buffer>[] sizeClassPools = new ConcurrentLinkedDeque[CLASS_COUNT];
+    private final ConcurrentLinkedDeque<PooledAllocation>[] sizeClassPools = new ConcurrentLinkedDeque[CLASS_COUNT];
     private final AtomicInteger[] poolSizes = new AtomicInteger[CLASS_COUNT];
-    private final ReentrantReadWriteLock lifecycleLock = new ReentrantReadWriteLock();
 
-    private final long maxRetainedBytes;
-    private final AtomicLong totalAllocatedBytes = new AtomicLong();
-    private final AtomicLong inUseBytes = new AtomicLong();
-    private final AtomicLong retainedPoolBytes = new AtomicLong();
-    private final AtomicInteger pooledCount = new AtomicInteger();
+    private volatile long maxRetainedBytes;
+    private final LongAdder totalAllocatedBytes = new LongAdder();
+    private final LongAdder inUseBytes = new LongAdder();
+    private final AtomicLong retainedPoolBytes = new AtomicLong(0L);
+    private final LongAdder pooledCount = new LongAdder();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     public OffHeapArenaManager() {
-        this(DEFAULT_SLAB_BYTES, DEFAULT_MAX_RETAINED_BYTES);
+        this(DEFAULT_MAX_RETAINED_BYTES);
     }
 
-    public OffHeapArenaManager(int slabBytes) {
-        this(slabBytes, DEFAULT_MAX_RETAINED_BYTES);
-    }
-
-    public OffHeapArenaManager(int slabBytes, long maxRetainedBytes) {
-        if (slabBytes < 4096) {
-            throw new IllegalArgumentException("slabBytes must be >= 4096");
-        }
-        this.maxRetainedBytes = Math.max(4096L, maxRetainedBytes);
+    public OffHeapArenaManager(long maxRetainedBytes) {
+        this.maxRetainedBytes = Math.max(MIN_RETAINED_BYTES, maxRetainedBytes);
         for (int i = 0; i < CLASS_COUNT; i++) {
             sizeClassPools[i] = new ConcurrentLinkedDeque<>();
             poolSizes[i] = new AtomicInteger(0);
         }
+    }
+
+    public void setMaxRetainedBytes(long newMaxRetainedBytes) {
+        long clamped = Math.max(MIN_RETAINED_BYTES, newMaxRetainedBytes);
+        this.maxRetainedBytes = clamped;
+        if (retainedPoolBytes.get() > clamped) {
+            trimToTarget(clamped);
+        }
+    }
+
+    public long getMaxRetainedBytes() {
+        return maxRetainedBytes;
+    }
+
+    public long getSoftInUseLimitBytes() {
+        long doubled = maxRetainedBytes > (Long.MAX_VALUE / 2L) ? Long.MAX_VALUE : maxRetainedBytes * 2L;
+        return Math.max(MIN_SOFT_IN_USE_LIMIT_BYTES, doubled);
+    }
+
+    public boolean isUnderMemoryPressure() {
+        return getInUseBytes() >= getSoftInUseLimitBytes();
+    }
+
+    public boolean isUnderMemoryPressure(long softInUseLimitBytes) {
+        long limit = Math.max(MIN_RETAINED_BYTES, softInUseLimitBytes);
+        return getInUseBytes() >= limit;
     }
 
     private static int sizeClassFor(int bytes) {
@@ -68,161 +91,215 @@ public final class OffHeapArenaManager implements AutoCloseable {
         if (minBytes < 0 || minBytes > MAX_ALLOC_BYTES) {
             throw new IllegalArgumentException("Invalid off-heap allocation size: " + minBytes);
         }
-        lifecycleLock.readLock().lock();
-        try {
-            if (closed.get()) {
-                throw new IllegalStateException("OffHeapArenaManager is closed");
-            }
-            int required = alignUp(Math.max(ALIGNMENT, minBytes), ALIGNMENT);
-            int sizeClass = sizeClassFor(required);
+        if (closed.get()) {
+            throw new IllegalStateException("OffHeapArenaManager is closed");
+        }
+        int required = alignUp(Math.max(ALIGNMENT, minBytes), ALIGNMENT);
+        int sizeClass = sizeClassFor(required);
 
-            if (sizeClass >= 0) {
-                Buffer candidate = sizeClassPools[sizeClass].pollFirst();
-                if (candidate != null) {
-                    poolSizes[sizeClass].decrementAndGet();
-                    pooledCount.decrementAndGet();
-                    retainedPoolBytes.addAndGet(-candidate.capacity);
-                    candidate.reset();
-                    inUseBytes.addAndGet(candidate.capacity);
-                    return candidate;
+        if (sizeClass >= 0) {
+            PooledAllocation candidate = sizeClassPools[sizeClass].pollFirst();
+            if (candidate != null) {
+                poolSizes[sizeClass].decrementAndGet();
+                pooledCount.decrement();
+                retainedPoolBytes.addAndGet(-candidate.capacity);
+                if (closed.get()) {
+                    freeAllocation(candidate);
+                    throw new IllegalStateException("OffHeapArenaManager is closed");
                 }
+                inUseBytes.add(candidate.capacity);
+                return new Buffer(this, candidate);
             }
+        }
 
-            int allocBytes = sizeClass >= 0 ? classBytes(sizeClass) : required;
-            long address = MemoryUtil.nmemAlignedAlloc(ALIGNMENT, allocBytes);
-            if (address == 0L) {
-                throw new OutOfMemoryError("Failed to allocate " + allocBytes + " off-heap bytes");
+        int allocBytes = sizeClass >= 0 ? classBytes(sizeClass) : required;
+        long address = MemoryUtil.nmemAlignedAlloc(ALIGNMENT, allocBytes);
+        if (address == 0L) {
+            throw new OutOfMemoryError("Failed to allocate " + allocBytes + " off-heap bytes");
+        }
+        totalAllocatedBytes.add(allocBytes);
+        PooledAllocation allocation = new PooledAllocation(address, allocBytes, sizeClass);
+        if (closed.get()) {
+            freeAllocation(allocation);
+            throw new IllegalStateException("OffHeapArenaManager is closed");
+        }
+        inUseBytes.add(allocBytes);
+        return new Buffer(this, allocation);
+    }
+
+    private boolean tryReserveRetainedBytes(long bytes) {
+        long limit = maxRetainedBytes;
+        while (true) {
+            long current = retainedPoolBytes.get();
+            long next = current + bytes;
+            if (next > limit || next < current) {
+                return false;
             }
-            MemorySegment segment = MemorySegment.ofAddress(address).reinterpret(allocBytes);
-            totalAllocatedBytes.addAndGet(allocBytes);
-            inUseBytes.addAndGet(allocBytes);
-            return new Buffer(this, address, segment, allocBytes, sizeClass);
-        } finally {
-            lifecycleLock.readLock().unlock();
+            if (retainedPoolBytes.compareAndSet(current, next)) {
+                return true;
+            }
         }
     }
 
-    void recycle(Buffer buffer) {
-        lifecycleLock.readLock().lock();
-        try {
-            inUseBytes.addAndGet(-buffer.capacity);
-            if (closed.get() || buffer.sizeClass < 0) {
-                freeBuffer(buffer);
+    private boolean tryReservePoolSlot(int sizeClass) {
+        AtomicInteger counter = poolSizes[sizeClass];
+        while (true) {
+            int current = counter.get();
+            if (current >= MAX_POOLED_PER_CLASS) {
+                return false;
+            }
+            if (counter.compareAndSet(current, current + 1)) {
+                return true;
+            }
+        }
+    }
+
+    void recycle(PooledAllocation allocation) {
+        inUseBytes.add(-allocation.capacity);
+        if (closed.get() || allocation.sizeClass < 0) {
+            freeAllocation(allocation);
+            return;
+        }
+        int sc = allocation.sizeClass;
+        if (tryReservePoolSlot(sc)) {
+            if (tryReserveRetainedBytes(allocation.capacity)) {
+                pooledCount.increment();
+                sizeClassPools[sc].offerFirst(allocation);
+                if (closed.get()) {
+                    drainAllPools();
+                }
                 return;
             }
-            int sc = buffer.sizeClass;
-            if (poolSizes[sc].incrementAndGet() <= MAX_POOLED_PER_CLASS) {
-                long nextRetained = retainedPoolBytes.addAndGet(buffer.capacity);
-                if (nextRetained <= maxRetainedBytes) {
-                    pooledCount.incrementAndGet();
-                    sizeClassPools[sc].offerFirst(buffer);
-                    return;
-                }
-                retainedPoolBytes.addAndGet(-buffer.capacity);
-            }
             poolSizes[sc].decrementAndGet();
-            freeBuffer(buffer);
-        } finally {
-            lifecycleLock.readLock().unlock();
         }
+        freeAllocation(allocation);
     }
 
-    private void freeBuffer(Buffer buffer) {
-        if (buffer.freed.compareAndSet(false, true)) {
-            MemoryUtil.nmemAlignedFree(buffer.address);
-            totalAllocatedBytes.addAndGet(-buffer.capacity);
+    private void freeAllocation(PooledAllocation allocation) {
+        if (allocation.freed.compareAndSet(false, true)) {
+            MemoryUtil.nmemAlignedFree(allocation.address);
+            totalAllocatedBytes.add(-allocation.capacity);
         }
     }
 
     public void trim() {
-        lifecycleLock.writeLock().lock();
-        try {
-            drainAllPools();
-        } finally {
-            lifecycleLock.writeLock().unlock();
+        drainAllPools();
+    }
+
+    public void trimToTarget(long targetRetainedBytes) {
+        long clampedTarget = Math.max(0L, targetRetainedBytes);
+        if (retainedPoolBytes.get() <= clampedTarget) {
+            return;
+        }
+        for (int i = CLASS_COUNT - 1; i >= 0 && retainedPoolBytes.get() > clampedTarget; i--) {
+            ConcurrentLinkedDeque<PooledAllocation> pool = sizeClassPools[i];
+            PooledAllocation alloc;
+            while (retainedPoolBytes.get() > clampedTarget && (alloc = pool.pollLast()) != null) {
+                poolSizes[i].decrementAndGet();
+                pooledCount.decrement();
+                retainedPoolBytes.addAndGet(-alloc.capacity);
+                freeAllocation(alloc);
+            }
         }
     }
 
     private void drainAllPools() {
         for (int i = 0; i < CLASS_COUNT; i++) {
-            ConcurrentLinkedDeque<Buffer> pool = sizeClassPools[i];
-            Buffer buf;
-            while ((buf = pool.pollFirst()) != null) {
-                freeBuffer(buf);
+            ConcurrentLinkedDeque<PooledAllocation> pool = sizeClassPools[i];
+            PooledAllocation alloc;
+            while ((alloc = pool.pollFirst()) != null) {
+                poolSizes[i].decrementAndGet();
+                pooledCount.decrement();
+                retainedPoolBytes.addAndGet(-alloc.capacity);
+                freeAllocation(alloc);
             }
-            poolSizes[i].set(0);
         }
-        pooledCount.set(0);
-        retainedPoolBytes.set(0L);
     }
 
     public long getTotalAllocatedBytes() {
-        return totalAllocatedBytes.get();
+        return Math.max(0L, totalAllocatedBytes.sum());
     }
 
     public long getInUseBytes() {
-        return inUseBytes.get();
+        return Math.max(0L, inUseBytes.sum());
+    }
+
+    public long getRetainedPoolBytes() {
+        return Math.max(0L, retainedPoolBytes.get());
     }
 
     public int getPooledBufferCount() {
-        return pooledCount.get();
-    }
-
-    public int getSlabCount() {
-        return 0;
+        return (int) Math.max(0L, pooledCount.sum());
     }
 
     public static int alignUp(int value, int alignment) {
-        return (value + alignment - 1) & ~(alignment - 1);
+        if (value < 0) {
+            throw new IllegalArgumentException("value must be non-negative: " + value);
+        }
+        if (alignment <= 0 || (alignment & (alignment - 1)) != 0) {
+            throw new IllegalArgumentException("alignment must be a positive power of two: " + alignment);
+        }
+        long aligned = ((long) value + (long) (alignment - 1)) & ~((long) alignment - 1L);
+        if (aligned > Integer.MAX_VALUE) {
+            throw new ArithmeticException("Aligned size overflows int: value=" + value + ", alignment=" + alignment);
+        }
+        return (int) aligned;
     }
 
     @Override
     public void close() {
-        lifecycleLock.writeLock().lock();
-        try {
-            if (!closed.compareAndSet(false, true)) {
-                return;
-            }
+        if (closed.compareAndSet(false, true)) {
             drainAllPools();
-        } finally {
-            lifecycleLock.writeLock().unlock();
+        }
+    }
+
+    private static final class PooledAllocation {
+        final long address;
+        final int capacity;
+        final int sizeClass;
+        final AtomicBoolean freed = new AtomicBoolean(false);
+
+        PooledAllocation(long address, int capacity, int sizeClass) {
+            this.address = address;
+            this.capacity = capacity;
+            this.sizeClass = sizeClass;
         }
     }
 
     public static final class Buffer implements AutoCloseable {
         private final OffHeapArenaManager owner;
-        private final long address;
-        private final MemorySegment segment;
-        private final int capacity;
-        private final int sizeClass;
+        private final PooledAllocation allocation;
         private int usedBytes;
         private final AtomicBoolean released = new AtomicBoolean(false);
-        private final AtomicBoolean freed = new AtomicBoolean(false);
+        private Arena viewArena;
+        private MemorySegment viewSegment;
 
-        Buffer(OffHeapArenaManager owner, long address, MemorySegment segment, int capacity, int sizeClass) {
+        Buffer(OffHeapArenaManager owner, PooledAllocation allocation) {
             this.owner = owner;
-            this.address = address;
-            this.segment = segment;
-            this.capacity = capacity;
-            this.sizeClass = sizeClass;
+            this.allocation = allocation;
         }
 
-        public MemorySegment segment() {
-            if (released.get()) {
+        public synchronized MemorySegment segment() {
+            if (released.get() || allocation.freed.get()) {
                 throw new IllegalStateException("Off-heap buffer accessed after release");
             }
-            return segment;
+            if (viewSegment == null) {
+                Arena arena = Arena.ofShared();
+                viewArena = arena;
+                viewSegment = MemorySegment.ofAddress(allocation.address).reinterpret(allocation.capacity, arena, null);
+            }
+            return viewSegment;
         }
 
         public long address() {
-            if (released.get()) {
+            if (released.get() || allocation.freed.get()) {
                 throw new IllegalStateException("Off-heap buffer accessed after release");
             }
-            return address;
+            return allocation.address;
         }
 
         public int capacity() {
-            return capacity;
+            return allocation.capacity;
         }
 
         public int usedBytes() {
@@ -230,21 +307,29 @@ public final class OffHeapArenaManager implements AutoCloseable {
         }
 
         public void setUsedBytes(int usedBytes) {
-            if (usedBytes < 0 || usedBytes > capacity) {
-                throw new IndexOutOfBoundsException("usedBytes=" + usedBytes + " capacity=" + capacity);
+            if (released.get()) {
+                throw new IllegalStateException("Off-heap buffer modified after release");
+            }
+            if (usedBytes < 0 || usedBytes > allocation.capacity) {
+                throw new IndexOutOfBoundsException("usedBytes=" + usedBytes + " capacity=" + allocation.capacity);
             }
             this.usedBytes = usedBytes;
         }
 
-        void reset() {
-            usedBytes = 0;
-            released.set(false);
-        }
-
         public void release() {
-            if (released.compareAndSet(false, true)) {
-                owner.recycle(this);
+            Arena arenaToClose;
+            synchronized (this) {
+                if (!released.compareAndSet(false, true)) {
+                    return;
+                }
+                arenaToClose = viewArena;
+                viewArena = null;
+                viewSegment = null;
             }
+            if (arenaToClose != null) {
+                arenaToClose.close();
+            }
+            owner.recycle(allocation);
         }
 
         @Override

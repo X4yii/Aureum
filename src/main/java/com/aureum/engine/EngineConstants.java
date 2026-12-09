@@ -18,7 +18,14 @@ public final class EngineConstants {
 
     public static final int MAX_RENDER_DISTANCE = 32;
     public static final int MAX_DYNAMIC_LIGHTS = 64;
+    public static final int DYNAMIC_LIGHTS_UBO_BINDING = 1;
     public static final int FRAMES_IN_FLIGHT = 3;
+
+    public static final int DYN_LIGHT_TEX_UNIT = 2;
+    public static final int OPACITY_TEX_UNIT = 3;
+    public static final int SUN_TEX_UNIT = 4;
+    public static final int MOON_TEX_UNIT = 5;
+    public static final int HIZ_TEX_UNIT = 6;
 
     private EngineConstants() {
     }
