@@ -1,6 +1,7 @@
 package com.aureum.engine.pipeline;
 
 import com.aureum.AureumMod;
+import com.aureum.compat.ecosystem.UniversalTweaksCompatBridge;
 import com.aureum.engine.WorldRenderer;
 import com.aureum.engine.culling.FrustumCuller;
 import net.minecraft.client.Minecraft;
@@ -14,6 +15,7 @@ import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.biome.Biome;
+import net.minecraft.world.chunk.Chunk;
 import org.lwjgl.opengl.GL11;
 
 import java.util.Random;
@@ -76,13 +78,19 @@ public final class FastWeatherRenderer {
     }
 
     public static boolean shouldRefreshCache(
-            int playerX, int playerZ, int range, long worldTick,
-            int cachedX, int cachedZ, int cachedRange, long cachedTick
+            int playerX, int playerY, int playerZ, int range, long worldTick,
+            int cachedX, int cachedY, int cachedZ, int cachedRange, long cachedTick
     ) {
         return playerX != cachedX
+                || playerY != cachedY
                 || playerZ != cachedZ
                 || range != cachedRange
-                || Math.abs(worldTick - cachedTick) >= CACHE_REFRESH_TICKS;
+                || hasTickDeltaReached(worldTick, cachedTick, CACHE_REFRESH_TICKS);
+    }
+
+    private static boolean hasTickDeltaReached(long a, long b, long threshold) {
+        long diff = a >= b ? (a - b) : (b - a);
+        return diff < 0L || diff >= threshold;
     }
 
     public static boolean isColumnVisible(
@@ -110,6 +118,9 @@ public final class FastWeatherRenderer {
         if (world.provider.getWeatherRenderer() != null) {
             return false;
         }
+        if (UniversalTweaksCompatBridge.isRainParticlesDisabled()) {
+            return true;
+        }
 
         float rainStrength = world.getRainStrength(partialTicks);
         if (rainStrength <= 0.0f) {
@@ -131,12 +142,11 @@ public final class FastWeatherRenderer {
             int playerX = MathHelper.floor(view.posX);
             int playerY = MathHelper.floor(view.posY);
             int playerZ = MathHelper.floor(view.posZ);
-            int range = mc.gameSettings.fancyGraphics ? 7 : 5;
+            int range = mc.gameSettings.fancyGraphics ? 10 : 5;
             long worldTick = world.getTotalWorldTime();
-            int animTicks = (int) Math.floorMod(worldTick, 16384L);
 
-            if (playerY != cachedPlayerY
-                    || shouldRefreshCache(playerX, playerZ, range, worldTick, cachedPlayerX, cachedPlayerZ, cachedRange, cachedTick)) {
+            if (shouldRefreshCache(playerX, playerY, playerZ, range, worldTick,
+                    cachedPlayerX, cachedPlayerY, cachedPlayerZ, cachedRange, cachedTick)) {
                 refreshColumnCache(world, playerX, playerY, playerZ, range);
                 cachedPlayerX = playerX;
                 cachedPlayerY = playerY;
@@ -199,12 +209,12 @@ public final class FastWeatherRenderer {
             if (rainCount > 0) {
                 mc.getTextureManager().bindTexture(RAIN_TEXTURES);
                 emitPrecipitationPass(buffer, tessellator, rainQueue, rainCount, side, range,
-                        playerX, playerZ, minYBound, maxYBound, view, animTicks, partialTicks, rainStrength, false);
+                        playerX, playerZ, minYBound, maxYBound, view, worldTick, partialTicks, rainStrength, false);
             }
             if (snowCount > 0) {
                 mc.getTextureManager().bindTexture(SNOW_TEXTURES);
                 emitPrecipitationPass(buffer, tessellator, snowQueue, snowCount, side, range,
-                        playerX, playerZ, minYBound, maxYBound, view, animTicks, partialTicks, rainStrength, true);
+                        playerX, playerZ, minYBound, maxYBound, view, worldTick, partialTicks, rainStrength, true);
             }
             return true;
         } finally {
@@ -230,7 +240,7 @@ public final class FastWeatherRenderer {
             int minYBound,
             int maxYBound,
             Entity view,
-            int animTicks,
+            long worldTick,
             float partialTicks,
             float rainStrength,
             boolean snow
@@ -238,7 +248,8 @@ public final class FastWeatherRenderer {
         buffer.begin(GL11.GL_QUADS, DefaultVertexFormats.PARTICLE_POSITION_TEX_COLOR_LMAP);
         boolean drawn = false;
         try {
-            double snowYShift = snow ? -((double) (animTicks & 511) + partialTicks) / 512.0 : 0.0;
+            double timeTicks = (double) worldTick + partialTicks;
+            double snowYShift = snow ? -((double) (worldTick & 511L) + partialTicks) / 512.0 : 0.0;
             for (int i = 0; i < count; i++) {
                 int idx = queue[i];
                 int dz = (idx / side) - range;
@@ -253,7 +264,8 @@ public final class FastWeatherRenderer {
                 float rx = rainXCoords[coordIdx] * 0.5f;
                 float rz = rainYCoords[coordIdx] * 0.5f;
 
-                weatherRng.setSeed((long) wx * wx * 3121L + wx * 45238971L ^ (long) wz * wz * 418711L + wz * 13761L);
+                long colHash = (long) wx * wx * 3121L + wx * 45238971L ^ (long) wz * wz * 418711L + wz * 13761L;
+                weatherRng.setSeed(colHash);
                 double uShift;
                 double vShift;
                 float alpha;
@@ -266,14 +278,15 @@ public final class FastWeatherRenderer {
                 float distFactor = MathHelper.sqrt(distX * distX + distZ * distZ) / (float) range;
 
                 if (snow) {
-                    uShift = (weatherRng.nextDouble() + (animTicks + partialTicks) * 0.01 * (float) weatherRng.nextGaussian()) % 1.0;
-                    vShift = snowYShift + ((weatherRng.nextDouble() + (animTicks + partialTicks) * (float) weatherRng.nextGaussian() * 0.001) % 1.0);
+                    uShift = (weatherRng.nextDouble() + timeTicks * 0.01 * (double) (float) weatherRng.nextGaussian()) % 1.0;
+                    vShift = snowYShift + ((weatherRng.nextDouble() + timeTicks * (double) (float) weatherRng.nextGaussian() * 0.001) % 1.0);
                     alpha = ((1.0f - distFactor * distFactor) * 0.3f + 0.5f) * rainStrength;
                     sky = ((light >> 16) & 65535) * 3 / 4 + 60;
                     block = (light & 65535) * 3 / 4 + 60;
                 } else {
+                    long phaseHash = (long) wx * wx * 3121L + wx * 45238971L + (long) wz * wz * 418711L + wz * 13761L;
                     uShift = 0.0;
-                    vShift = -((double) (animTicks + wx * wx * 3121 + wx * 45238971 + wz * wz * 418711 + wz * 13761 & 31) + partialTicks)
+                    vShift = -((double) ((worldTick + phaseHash) & 31L) + partialTicks)
                             / 32.0 * (3.0 + weatherRng.nextDouble());
                     alpha = ((1.0f - distFactor * distFactor) * 0.5f + 0.5f) * rainStrength;
                     sky = (light >> 16) & 65535;
@@ -313,7 +326,10 @@ public final class FastWeatherRenderer {
                     colType[idx] = 0;
                     continue;
                 }
-                int precipY = world.getPrecipitationHeight(scratchPos).getY();
+                Chunk chunk = world.getChunkProvider().getLoadedChunk(wx >> 4, wz >> 4);
+                int precipY = chunk != null && !chunk.isEmpty()
+                        ? chunk.getPrecipitationHeight(scratchPos).getY()
+                        : world.getPrecipitationHeight(scratchPos).getY();
                 colHeight[idx] = precipY;
                 scratchPos.setY(precipY);
                 float baseTemp = biome.getTemperature(scratchPos);

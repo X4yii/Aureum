@@ -168,38 +168,42 @@ public final class CemModelRenderer extends ModelRenderer implements CemScalable
         boolean hasScale = scaleX != 1.0f || scaleY != 1.0f || scaleZ != 1.0f;
         try {
             GlStateManager.translate(offsetX, offsetY, offsetZ);
-
-            if (rotateAngleX == 0.0f && rotateAngleY == 0.0f && rotateAngleZ == 0.0f) {
-                if (rotationPointX == 0.0f && rotationPointY == 0.0f && rotationPointZ == 0.0f) {
-                    renderScaledOrDirect(scale, hasScale);
+            try {
+                if (rotateAngleX == 0.0f && rotateAngleY == 0.0f && rotateAngleZ == 0.0f) {
+                    if (rotationPointX == 0.0f && rotationPointY == 0.0f && rotationPointZ == 0.0f) {
+                        renderScaledOrDirect(scale, hasScale);
+                    } else {
+                        GlStateManager.translate(rotationPointX * scale, rotationPointY * scale, rotationPointZ * scale);
+                        try {
+                            renderScaledOrDirect(scale, hasScale);
+                        } finally {
+                            GlStateManager.translate(-rotationPointX * scale, -rotationPointY * scale, -rotationPointZ * scale);
+                        }
+                    }
                 } else {
-                    GlStateManager.translate(rotationPointX * scale, rotationPointY * scale, rotationPointZ * scale);
-                    renderScaledOrDirect(scale, hasScale);
-                    GlStateManager.translate(-rotationPointX * scale, -rotationPointY * scale, -rotationPointZ * scale);
+                    GlStateManager.pushMatrix();
+                    try {
+                        GlStateManager.translate(rotationPointX * scale, rotationPointY * scale, rotationPointZ * scale);
+                        if (rotateAngleZ != 0.0f) {
+                            GlStateManager.rotate(rotateAngleZ * RAD_TO_DEG, 0.0f, 0.0f, 1.0f);
+                        }
+                        if (rotateAngleY != 0.0f) {
+                            GlStateManager.rotate(rotateAngleY * RAD_TO_DEG, 0.0f, 1.0f, 0.0f);
+                        }
+                        if (rotateAngleX != 0.0f) {
+                            GlStateManager.rotate(rotateAngleX * RAD_TO_DEG, 1.0f, 0.0f, 0.0f);
+                        }
+                        if (hasScale) {
+                            GlStateManager.scale(scaleX, scaleY, scaleZ);
+                        }
+                        drawSelfAndChildren(scale);
+                    } finally {
+                        GlStateManager.popMatrix();
+                    }
                 }
-            } else {
-                GlStateManager.pushMatrix();
-                try {
-                    GlStateManager.translate(rotationPointX * scale, rotationPointY * scale, rotationPointZ * scale);
-                    if (rotateAngleZ != 0.0f) {
-                        GlStateManager.rotate(rotateAngleZ * RAD_TO_DEG, 0.0f, 0.0f, 1.0f);
-                    }
-                    if (rotateAngleY != 0.0f) {
-                        GlStateManager.rotate(rotateAngleY * RAD_TO_DEG, 0.0f, 1.0f, 0.0f);
-                    }
-                    if (rotateAngleX != 0.0f) {
-                        GlStateManager.rotate(rotateAngleX * RAD_TO_DEG, 1.0f, 0.0f, 0.0f);
-                    }
-                    if (hasScale) {
-                        GlStateManager.scale(scaleX, scaleY, scaleZ);
-                    }
-                    drawSelfAndChildren(scale);
-                } finally {
-                    GlStateManager.popMatrix();
-                }
+            } finally {
+                GlStateManager.translate(-offsetX, -offsetY, -offsetZ);
             }
-
-            GlStateManager.translate(-offsetX, -offsetY, -offsetZ);
         } finally {
             if (boundCustomTex) {
                 CemRenderContext.setLastBoundTexture(prevTexture);
@@ -219,24 +223,27 @@ public final class CemModelRenderer extends ModelRenderer implements CemScalable
             compileCemDisplayList(scale);
         }
         GlStateManager.pushMatrix();
-        GlStateManager.translate(offsetX, offsetY, offsetZ);
-        GlStateManager.translate(rotationPointX * scale, rotationPointY * scale, rotationPointZ * scale);
-        if (rotateAngleY != 0.0f) {
-            GlStateManager.rotate(rotateAngleY * RAD_TO_DEG, 0.0f, 1.0f, 0.0f);
+        try {
+            GlStateManager.translate(offsetX, offsetY, offsetZ);
+            GlStateManager.translate(rotationPointX * scale, rotationPointY * scale, rotationPointZ * scale);
+            if (rotateAngleY != 0.0f) {
+                GlStateManager.rotate(rotateAngleY * RAD_TO_DEG, 0.0f, 1.0f, 0.0f);
+            }
+            if (rotateAngleX != 0.0f) {
+                GlStateManager.rotate(rotateAngleX * RAD_TO_DEG, 1.0f, 0.0f, 0.0f);
+            }
+            if (rotateAngleZ != 0.0f) {
+                GlStateManager.rotate(rotateAngleZ * RAD_TO_DEG, 0.0f, 0.0f, 1.0f);
+            }
+            if (scaleX != 1.0f || scaleY != 1.0f || scaleZ != 1.0f) {
+                GlStateManager.scale(scaleX, scaleY, scaleZ);
+            }
+            if (showBoxes && cemDisplayList != 0) {
+                GlStateManager.callList(cemDisplayList);
+            }
+        } finally {
+            GlStateManager.popMatrix();
         }
-        if (rotateAngleX != 0.0f) {
-            GlStateManager.rotate(rotateAngleX * RAD_TO_DEG, 1.0f, 0.0f, 0.0f);
-        }
-        if (rotateAngleZ != 0.0f) {
-            GlStateManager.rotate(rotateAngleZ * RAD_TO_DEG, 0.0f, 0.0f, 1.0f);
-        }
-        if (scaleX != 1.0f || scaleY != 1.0f || scaleZ != 1.0f) {
-            GlStateManager.scale(scaleX, scaleY, scaleZ);
-        }
-        if (showBoxes && cemDisplayList != 0) {
-            GlStateManager.callList(cemDisplayList);
-        }
-        GlStateManager.popMatrix();
     }
 
     @Override
@@ -271,9 +278,12 @@ public final class CemModelRenderer extends ModelRenderer implements CemScalable
     private void renderScaledOrDirect(float scale, boolean hasScale) {
         if (hasScale) {
             GlStateManager.pushMatrix();
-            GlStateManager.scale(scaleX, scaleY, scaleZ);
-            drawSelfAndChildren(scale);
-            GlStateManager.popMatrix();
+            try {
+                GlStateManager.scale(scaleX, scaleY, scaleZ);
+                drawSelfAndChildren(scale);
+            } finally {
+                GlStateManager.popMatrix();
+            }
         } else {
             drawSelfAndChildren(scale);
         }
@@ -296,17 +306,26 @@ public final class CemModelRenderer extends ModelRenderer implements CemScalable
             cemCompiled = true;
             return;
         }
-        cemDisplayList = GLAllocation.generateDisplayLists(1);
-        GlStateManager.glNewList(cemDisplayList, GL11.GL_COMPILE);
-        Tessellator tessellator = Tessellator.getInstance();
-        BufferBuilder buffer = tessellator.getBuffer();
-        for (int i = 0, n = cubeList.size(); i < n; i++) {
-            cubeList.get(i).render(buffer, scale);
+        int listId = GLAllocation.generateDisplayLists(1);
+        boolean ok = false;
+        GlStateManager.glNewList(listId, GL11.GL_COMPILE);
+        try {
+            Tessellator tessellator = Tessellator.getInstance();
+            BufferBuilder buffer = tessellator.getBuffer();
+            for (int i = 0, n = cubeList.size(); i < n; i++) {
+                cubeList.get(i).render(buffer, scale);
+            }
+            for (int i = 0, n = sprites.size(); i < n; i++) {
+                sprites.get(i).render(tessellator, scale);
+            }
+            ok = true;
+        } finally {
+            GlStateManager.glEndList();
+            if (!ok) {
+                GLAllocation.deleteDisplayLists(listId);
+            }
         }
-        for (int i = 0, n = sprites.size(); i < n; i++) {
-            sprites.get(i).render(tessellator, scale);
-        }
-        GlStateManager.glEndList();
+        cemDisplayList = listId;
         cemCompiled = true;
     }
 }

@@ -85,6 +85,8 @@ public final class CtmRegistry {
 
     private volatile CtmSnapshot snapshot = CtmSnapshot.EMPTY;
     private volatile CtmSnapshot pendingSnapshot = null;
+    private volatile boolean stitchedWithCtmEnabled = false;
+    private volatile boolean pendingStitchedWithCtmEnabled = false;
 
     private CtmRegistry() {
     }
@@ -98,6 +100,18 @@ public final class CtmRegistry {
             return CtmSnapshot.EMPTY;
         }
         return snapshot;
+    }
+
+    public boolean isStitchedWithCtmEnabled() {
+        return stitchedWithCtmEnabled;
+    }
+
+    public boolean needsResourceReloadToEnable() {
+        return needsResourceReloadToEnable(AureumMod.getConfig().enableCtm, stitchedWithCtmEnabled);
+    }
+
+    public static boolean needsResourceReloadToEnable(boolean ctmEnabled, boolean stitchedWithCtm) {
+        return ctmEnabled && !stitchedWithCtm;
     }
 
     @SubscribeEvent
@@ -117,6 +131,7 @@ public final class CtmRegistry {
         IResourceManager rm = Minecraft.getMinecraft().getResourceManager();
         if (rm == null) {
             pendingSnapshot = CtmSnapshot.EMPTY;
+            pendingStitchedWithCtmEnabled = false;
             return;
         }
 
@@ -125,7 +140,8 @@ public final class CtmRegistry {
         Map<String, List<CtmRule>> byTile = new HashMap<>();
         java.util.Set<String> packMatchedTiles = new java.util.HashSet<>();
 
-        if (AureumMod.getConfig().enableCtm) {
+        boolean enabledAtStitch = AureumMod.getConfig().enableCtm;
+        if (enabledAtStitch) {
             java.util.Set<String> domains = rm.getResourceDomains();
             if (domains == null || domains.isEmpty()) {
                 domains = Collections.singleton("minecraft");
@@ -164,6 +180,7 @@ public final class CtmRegistry {
         }
 
         pendingSnapshot = freezeSnapshot(byBlock, byTile, loadedRules.size());
+        pendingStitchedWithCtmEnabled = enabledAtStitch;
         if (!loadedRules.isEmpty()) {
             AureumMod.LOGGER.info("Loaded {} CTM rules ({} tile sprites registered).",
                     loadedRules.size(), countRegisteredTiles(loadedRules));
@@ -180,6 +197,7 @@ public final class CtmRegistry {
         CtmSnapshot next = pendingSnapshot;
         if (next != null) {
             snapshot = next;
+            stitchedWithCtmEnabled = pendingStitchedWithCtmEnabled;
             pendingSnapshot = null;
         }
         CtmProceduralSprite.clearBaseImageCache();

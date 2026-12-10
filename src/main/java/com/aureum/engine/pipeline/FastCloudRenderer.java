@@ -1,6 +1,7 @@
 package com.aureum.engine.pipeline;
 
 import com.aureum.AureumMod;
+import com.aureum.engine.backend.GlStateAccess;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.resources.IResource;
@@ -37,6 +38,7 @@ public final class FastCloudRenderer implements IResourceManagerReloadListener {
     private boolean meshUploaded = false;
     private boolean builtFancy = false;
     private boolean loadFailed = false;
+    private boolean[] cachedCloudMask = null;
 
     private FastCloudRenderer() {
     }
@@ -58,6 +60,7 @@ public final class FastCloudRenderer implements IResourceManagerReloadListener {
         meshUploaded = false;
         totalVertices = 0;
         loadFailed = false;
+        cachedCloudMask = null;
     }
 
     public boolean render(float partialTicks, double camX, double camY, double camZ) {
@@ -92,10 +95,14 @@ public final class FastCloudRenderer implements IResourceManagerReloadListener {
         double offsetZ = worldZ - Math.floor(worldZ / TILE_WORLD_SIZE) * TILE_WORLD_SIZE;
         float cloudY = mc.world.provider.getCloudHeight() - (float) camY + 0.33f;
 
+        int prevDepthFunc = GlStateAccess.getDepthFunc();
         GlStateManager.disableCull();
         GlStateManager.disableTexture2D();
         GlStateManager.enableBlend();
         GlStateManager.tryBlendFuncSeparate(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ZERO);
+        if (fancy) {
+            GlStateManager.depthFunc(GL11.GL_LEQUAL);
+        }
 
         GL30.glBindVertexArray(0);
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vboId);
@@ -130,6 +137,9 @@ public final class FastCloudRenderer implements IResourceManagerReloadListener {
         } finally {
             GL11.glDisableClientState(GL11.GL_VERTEX_ARRAY);
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
+            if (fancy) {
+                GlStateManager.depthFunc(prevDepthFunc);
+            }
             GlStateManager.colorMask(true, true, true, true);
             GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
             GlStateManager.disableBlend();
@@ -173,10 +183,14 @@ public final class FastCloudRenderer implements IResourceManagerReloadListener {
         if (meshUploaded && vboId != 0 && builtFancy == fancy) {
             return true;
         }
-        boolean[] solid = loadCloudMask(mc);
+        boolean[] solid = cachedCloudMask;
         if (solid == null) {
-            loadFailed = true;
-            return false;
+            solid = loadCloudMask(mc);
+            if (solid == null) {
+                loadFailed = true;
+                return false;
+            }
+            cachedCloudMask = solid;
         }
         CloudMeshData data = buildCloudMesh(solid, fancy);
         if (vboId == 0) {

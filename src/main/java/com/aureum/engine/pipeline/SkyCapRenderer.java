@@ -16,6 +16,7 @@ public final class SkyCapRenderer {
     private static final float FALLBACK_FAR_PLANE = 128.0f;
     private static final float MIN_OUTER_RADIUS = 32.0f;
     private static final float FAR_PLANE_SCALE = 1.65f;
+    private static final double VANILLA_DEFAULT_HORIZON = 63.0;
     private static final SkyCapRenderer INSTANCE = new SkyCapRenderer();
 
     private int vboId = 0;
@@ -28,6 +29,25 @@ public final class SkyCapRenderer {
 
     public static SkyCapRenderer getInstance() {
         return INSTANCE;
+    }
+
+    public static boolean shouldSuppressVoidHemisphere(double cameraEyeY, boolean enableSkyHorizonFix) {
+        return enableSkyHorizonFix && (Double.isNaN(cameraEyeY) || cameraEyeY >= 0.0);
+    }
+
+    public static double resolveAdjustedHorizon(
+            double originalHorizon,
+            int dimensionId,
+            boolean isSurfaceWorld,
+            boolean enableSkyHorizonFix
+    ) {
+        if (!enableSkyHorizonFix || !isSurfaceWorld) {
+            return originalHorizon;
+        }
+        if (dimensionId == 0 || Math.abs(originalHorizon - VANILLA_DEFAULT_HORIZON) < 1e-6) {
+            return Double.isFinite(originalHorizon) ? Math.min(originalHorizon, 0.0) : 0.0;
+        }
+        return originalHorizon;
     }
 
     public static float computeOuterRadius(float farPlaneDistance) {
@@ -121,9 +141,6 @@ public final class SkyCapRenderer {
             return false;
         }
         float outerRadius = computeOuterRadius(farPlaneDistance);
-        int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
-        int prevArrayBuf = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
-        boolean prevVertexArray = GL11.glIsEnabled(GL11.GL_VERTEX_ARRAY);
         try {
             GL30.glBindVertexArray(0);
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vboId);
@@ -144,11 +161,9 @@ public final class SkyCapRenderer {
             initFailed = true;
             return false;
         } finally {
-            if (!prevVertexArray) {
-                GL11.glDisableClientState(GL11.GL_VERTEX_ARRAY);
-            }
-            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, prevArrayBuf);
-            GL30.glBindVertexArray(prevVao);
+            GL11.glDisableClientState(GL11.GL_VERTEX_ARRAY);
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
+            GL30.glBindVertexArray(0);
         }
     }
 

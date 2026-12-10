@@ -1,10 +1,10 @@
 package com.aureum.features.entitymodels.cem.expr;
 
-import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectLinkedOpenHashMap;
 
 public final class CemSmootherStore {
-    private static final int MAX_TRACKED_ENTITIES = 4096;
-    private static final int MAX_SMOOTHERS_PER_ENTITY = 128;
+    public static final int MAX_TRACKED_ENTITIES = 4096;
+    public static final int MAX_SMOOTHERS_PER_ENTITY = 128;
 
     private static final class Entry {
         double value;
@@ -16,18 +16,19 @@ public final class CemSmootherStore {
         }
     }
 
-    private final Int2ObjectOpenHashMap<Int2ObjectOpenHashMap<Entry>> perEntity = new Int2ObjectOpenHashMap<>(32);
+    private final Int2ObjectLinkedOpenHashMap<Int2ObjectLinkedOpenHashMap<Entry>> perEntity =
+            new Int2ObjectLinkedOpenHashMap<>(32);
 
     public double smooth(int entityId, int smoothId, double target, double fadeUpSec, double fadeDownSec) {
-        Int2ObjectOpenHashMap<Entry> entityMap = perEntity.get(entityId);
+        Int2ObjectLinkedOpenHashMap<Entry> entityMap = perEntity.getAndMoveToLast(entityId);
         if (entityMap == null) {
-            if (perEntity.size() >= MAX_TRACKED_ENTITIES) {
-                perEntity.clear();
+            while (perEntity.size() >= MAX_TRACKED_ENTITIES) {
+                perEntity.removeFirst();
             }
-            entityMap = new Int2ObjectOpenHashMap<>(8);
+            entityMap = new Int2ObjectLinkedOpenHashMap<>(8);
             perEntity.put(entityId, entityMap);
         }
-        Entry entry = entityMap.get(smoothId);
+        Entry entry = entityMap.getAndMoveToLast(smoothId);
         long now = System.nanoTime();
         if (!Double.isFinite(target)) {
             if (entry != null && Double.isFinite(entry.value)) {
@@ -37,8 +38,8 @@ public final class CemSmootherStore {
             return 0.0;
         }
         if (entry == null) {
-            if (entityMap.size() >= MAX_SMOOTHERS_PER_ENTITY) {
-                entityMap.clear();
+            while (entityMap.size() >= MAX_SMOOTHERS_PER_ENTITY) {
+                entityMap.removeFirst();
             }
             entityMap.put(smoothId, new Entry(target, now));
             return target;
@@ -59,6 +60,14 @@ public final class CemSmootherStore {
             entry.value = Double.isFinite(next) ? next : target;
         }
         return entry.value;
+    }
+
+    public int getTrackedEntityCount() {
+        return perEntity.size();
+    }
+
+    public boolean hasEntity(int entityId) {
+        return perEntity.containsKey(entityId);
     }
 
     public void clear() {

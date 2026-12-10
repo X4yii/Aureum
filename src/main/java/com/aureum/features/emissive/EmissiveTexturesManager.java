@@ -247,8 +247,7 @@ public final class EmissiveTexturesManager {
 
     private static String resolveSuffixInDomain(IResourceManager resourceManager, String domain) {
         for (String path : PROPERTY_PATHS) {
-            try {
-                IResource res = resourceManager.getResource(new ResourceLocation(domain, path));
+            try (IResource res = resourceManager.getResource(new ResourceLocation(domain, path))) {
                 if (res != null) {
                     try (InputStream in = res.getInputStream()) {
                         String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);

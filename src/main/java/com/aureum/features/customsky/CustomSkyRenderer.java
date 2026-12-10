@@ -2,6 +2,8 @@ package com.aureum.features.customsky;
 
 import com.aureum.AureumMod;
 import com.aureum.core.ResourcePackScanner;
+import com.aureum.engine.backend.GlStateAccess;
+import com.aureum.engine.pipeline.FogStateMirror;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.WorldClient;
@@ -14,7 +16,9 @@ import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.biome.Biome;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL14;
 import org.lwjgl.opengl.GL15;
+import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.system.MemoryUtil;
 
@@ -108,12 +112,24 @@ public final class CustomSkyRenderer implements IResourceManagerReloadListener {
             return;
         }
 
-        long worldTime = world.getWorldTime();
-        float timeOfDay = (float) (worldTime % CustomSkyLayer.TICKS_PER_DAY) + partialTicks;
+        long rawWorldTime = world.getWorldTime();
+        long effectiveTime = CustomSkyLayer.resolveEffectiveWorldTime(rawWorldTime);
+        float timeOfDay = (float) (effectiveTime % CustomSkyLayer.TICKS_PER_DAY) + (rawWorldTime < 0L ? 0.0f : partialTicks);
         float celestialAngle = world.getCelestialAngle(partialTicks);
         float rain = world.getRainStrength(partialTicks);
         float thunder = world.getThunderStrength(partialTicks);
         Biome biome = world.getBiome(camPosScratch);
+
+        boolean prevFog = FogStateMirror.isEnabled();
+        boolean prevTexture2D = GlStateAccess.isTexture2DEnabled();
+        boolean prevBlend = GlStateAccess.isBlendEnabled();
+        boolean prevAlpha = GlStateAccess.isAlphaEnabled();
+        boolean prevDepthMask = GlStateAccess.isDepthMask();
+        int prevBlendSrcRgb = GlStateAccess.getBlendSrcRgb();
+        int prevBlendDstRgb = GlStateAccess.getBlendDstRgb();
+        int prevBlendSrcAlpha = GlStateAccess.getBlendSrcAlpha();
+        int prevBlendDstAlpha = GlStateAccess.getBlendDstAlpha();
+        int prevBlendEq = GL11.glGetInteger(GL20.GL_BLEND_EQUATION_RGB);
 
         GlStateManager.enableTexture2D();
         GlStateManager.depthMask(false);
@@ -130,7 +146,7 @@ public final class CustomSkyRenderer implements IResourceManagerReloadListener {
         try {
             for (int i = 0, n = layers.size(); i < n; i++) {
                 CustomSkyLayer layer = layers.get(i);
-                if (!layer.matchesDay(worldTime) || !layer.matchesBiomeAndHeight(biome, camY)) {
+                if (!layer.matchesDay(rawWorldTime) || !layer.matchesBiomeAndHeight(biome, camY)) {
                     continue;
                 }
                 float alpha = layer.computeTimeAlpha(timeOfDay) * layer.computeWeatherAlpha(rain, thunder);
@@ -138,32 +154,48 @@ public final class CustomSkyRenderer implements IResourceManagerReloadListener {
                     continue;
                 }
                 mc.getTextureManager().bindTexture(layer.source);
-                GlStateManager.glBlendEquation(org.lwjgl.opengl.GL14.GL_FUNC_ADD);
+                GlStateManager.glBlendEquation(GL14.GL_FUNC_ADD);
                 layer.blend.applyGlBlend(alpha);
 
                 GlStateManager.pushMatrix();
-                if (layer.rotate) {
-                    GlStateManager.rotate(celestialAngle * 360.0f * layer.speed, layer.axisX, layer.axisY, layer.axisZ);
+                try {
+                    if (layer.rotate) {
+                        GlStateManager.rotate(celestialAngle * 360.0f * layer.speed, layer.axisX, layer.axisY, layer.axisZ);
+                    }
+                    GL11.glDrawElements(GL11.GL_TRIANGLES, INDEX_COUNT, GL11.GL_UNSIGNED_INT, 0L);
+                } finally {
+                    GlStateManager.popMatrix();
                 }
-                GL11.glDrawElements(GL11.GL_TRIANGLES, INDEX_COUNT, GL11.GL_UNSIGNED_INT, 0L);
-                GlStateManager.popMatrix();
             }
         } finally {
             GL11.glDisableClientState(GL11.GL_TEXTURE_COORD_ARRAY);
             GL11.glDisableClientState(GL11.GL_VERTEX_ARRAY);
             GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0);
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
-            GlStateManager.glBlendEquation(org.lwjgl.opengl.GL14.GL_FUNC_ADD);
+            GlStateManager.glBlendEquation(prevBlendEq != 0 ? prevBlendEq : GL14.GL_FUNC_ADD);
             GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
-            GlStateManager.enableBlend();
-            GlStateManager.tryBlendFuncSeparate(
-                    GlStateManager.SourceFactor.SRC_ALPHA,
-                    GlStateManager.DestFactor.ONE,
-                    GlStateManager.SourceFactor.ONE,
-                    GlStateManager.DestFactor.ZERO
-            );
-            GlStateManager.enableAlpha();
-            GlStateManager.depthMask(false);
+            GlStateManager.tryBlendFuncSeparate(prevBlendSrcRgb, prevBlendDstRgb, prevBlendSrcAlpha, prevBlendDstAlpha);
+            if (prevBlend) {
+                GlStateManager.enableBlend();
+            } else {
+                GlStateManager.disableBlend();
+            }
+            if (prevAlpha) {
+                GlStateManager.enableAlpha();
+            } else {
+                GlStateManager.disableAlpha();
+            }
+            if (prevFog) {
+                GlStateManager.enableFog();
+            } else {
+                GlStateManager.disableFog();
+            }
+            if (prevTexture2D) {
+                GlStateManager.enableTexture2D();
+            } else {
+                GlStateManager.disableTexture2D();
+            }
+            GlStateManager.depthMask(prevDepthMask);
         }
     }
 

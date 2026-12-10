@@ -1,8 +1,10 @@
 package com.aureum.engine.pipeline;
 
 import com.aureum.AureumMod;
+import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.renderer.entity.RenderManager;
 import net.minecraft.entity.Entity;
+import org.lwjgl.opengl.GL11;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -30,38 +32,42 @@ public final class EntityBatchRenderer {
     }
 
     public void flush(RenderManager renderManager, float partialTicks) {
-        flushWithConsumer(entity -> renderManager.renderEntityStatic(entity, partialTicks, false));
+        flushInternal(renderManager, partialTicks, null, true);
+    }
+
+    public void flushPreservingOrder(RenderManager renderManager, float partialTicks) {
+        flushInternal(renderManager, partialTicks, null, false);
     }
 
     public void flushWithConsumer(Consumer<Entity> renderAction) {
+        flushInternal(null, 0.0f, renderAction, true);
+    }
+
+    private void flushInternal(
+            RenderManager renderManager,
+            float partialTicks,
+            Consumer<Entity> renderAction,
+            boolean allowClassBucketing
+    ) {
         lastRenderedCount = queue.size();
         if (queue.isEmpty()) {
             return;
         }
+        int baseModelViewDepth = renderAction == null
+                ? GL11.glGetInteger(GL11.GL_MODELVIEW_STACK_DEPTH)
+                : -1;
         try {
-            if (queue.size() <= 2) {
+            if (!allowClassBucketing || queue.size() <= 2) {
                 for (int i = 0, n = queue.size(); i < n; i++) {
-                    invokeSafely(queue.get(i), renderAction);
+                    invokeEntitySafely(queue.get(i), renderManager, partialTicks, renderAction, baseModelViewDepth);
                 }
                 return;
             }
-            for (int i = 0, n = queue.size(); i < n; i++) {
-                Entity entity = queue.get(i);
-                Class<?> cls = entity.getClass();
-                ArrayList<Entity> bucket = bucketsByClass.get(cls);
-                if (bucket == null) {
-                    bucket = new ArrayList<>(8);
-                    bucketsByClass.put(cls, bucket);
-                }
-                if (bucket.isEmpty()) {
-                    activeBuckets.add(bucket);
-                }
-                bucket.add(entity);
-            }
+            groupIntoBuckets();
             for (int b = 0, bn = activeBuckets.size(); b < bn; b++) {
                 ArrayList<Entity> bucket = activeBuckets.get(b);
                 for (int i = 0, n = bucket.size(); i < n; i++) {
-                    invokeSafely(bucket.get(i), renderAction);
+                    invokeEntitySafely(bucket.get(i), renderManager, partialTicks, renderAction, baseModelViewDepth);
                 }
             }
         } finally {
@@ -70,16 +76,54 @@ public final class EntityBatchRenderer {
         }
     }
 
-    private void invokeSafely(Entity entity, Consumer<Entity> renderAction) {
+    private void groupIntoBuckets() {
+        for (int i = 0, n = queue.size(); i < n; i++) {
+            Entity entity = queue.get(i);
+            Class<?> cls = entity.getClass();
+            ArrayList<Entity> bucket = bucketsByClass.get(cls);
+            if (bucket == null) {
+                bucket = new ArrayList<>(8);
+                bucketsByClass.put(cls, bucket);
+            }
+            if (bucket.isEmpty()) {
+                activeBuckets.add(bucket);
+            }
+            bucket.add(entity);
+        }
+    }
+
+    private void invokeEntitySafely(
+            Entity entity,
+            RenderManager renderManager,
+            float partialTicks,
+            Consumer<Entity> renderAction,
+            int baseModelViewDepth
+    ) {
         try {
-            renderAction.accept(entity);
+            if (renderAction != null) {
+                renderAction.accept(entity);
+            } else {
+                renderManager.renderEntityStatic(entity, partialTicks, false);
+            }
         } catch (Throwable t) {
             if (t instanceof OutOfMemoryError oom) {
                 throw oom;
             }
+            if (baseModelViewDepth > 0) {
+                restoreModelViewStackDepth(baseModelViewDepth);
+            }
             if (warnedEntityClasses.add(entity.getClass())) {
                 AureumMod.LOGGER.warn("Entity renderer {} threw during pass; isolating entity.", entity.getClass().getName(), t);
             }
+        }
+    }
+
+    static void restoreModelViewStackDepth(int expectedDepth) {
+        GlStateManager.matrixMode(GL11.GL_MODELVIEW);
+        int currentDepth = GL11.glGetInteger(GL11.GL_MODELVIEW_STACK_DEPTH);
+        while (currentDepth > expectedDepth) {
+            GlStateManager.popMatrix();
+            currentDepth--;
         }
     }
 

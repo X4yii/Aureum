@@ -4,6 +4,7 @@ import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.world.biome.Biome;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL14;
 
 import java.util.Collections;
 import java.util.Locale;
@@ -54,7 +55,7 @@ public final class CustomSkyLayer {
                 case SUBTRACT -> {
                     GlStateManager.disableAlpha();
                     GlStateManager.enableBlend();
-                    org.lwjgl.opengl.GL14.glBlendEquation(org.lwjgl.opengl.GL14.GL_FUNC_REVERSE_SUBTRACT);
+                    GlStateManager.glBlendEquation(GL14.GL_FUNC_REVERSE_SUBTRACT);
                     GlStateManager.blendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE);
                     GlStateManager.color(1.0f, 1.0f, 1.0f, b);
                 }
@@ -237,8 +238,16 @@ public final class CustomSkyLayer {
         if (daysMask == 0L) {
             return true;
         }
-        int day = (int) Math.floorMod(worldTime / TICKS_PER_DAY, daysLoop);
+        long effectiveTime = resolveEffectiveWorldTime(worldTime);
+        int day = (int) Math.floorMod(effectiveTime / TICKS_PER_DAY, daysLoop);
         return day < 63 && (daysMask & (1L << day)) != 0L;
+    }
+
+    public static long resolveEffectiveWorldTime(long worldTime) {
+        if (worldTime >= 0L) {
+            return worldTime;
+        }
+        return worldTime == Long.MIN_VALUE ? 0L : -worldTime;
     }
 
     public boolean matchesBiomeAndHeight(Biome biome, int y) {

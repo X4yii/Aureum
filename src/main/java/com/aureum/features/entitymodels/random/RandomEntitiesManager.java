@@ -2,8 +2,8 @@ package com.aureum.features.entitymodels.random;
 
 import com.aureum.AureumMod;
 import com.aureum.core.ResourcePackScanner;
-import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
-import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2IntLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectLinkedOpenHashMap;
 import net.minecraft.client.resources.IResource;
 import net.minecraft.client.resources.IResourceManager;
 import net.minecraft.client.resources.IResourceManagerReloadListener;
@@ -22,7 +22,7 @@ import java.util.Map;
 public final class RandomEntitiesManager implements IResourceManagerReloadListener {
     private static final RandomEntitiesManager INSTANCE = new RandomEntitiesManager();
     private static final String[] MOB_PREFIXES = {"mcpatcher/mob/", "optifine/mob/", "optifine/random/entity/"};
-    private static final int MAX_CACHED_ENTITIES = 4096;
+    public static final int MAX_CACHED_ENTITIES = 4096;
 
     private record SpawnInfo(Biome biome, int y) {
     }
@@ -33,7 +33,7 @@ public final class RandomEntitiesManager implements IResourceManagerReloadListen
         final Map<Integer, ResourceLocation> indexedTextures;
         final int[] implicitSkins;
         final boolean hasDynamicRules;
-        final Int2IntOpenHashMap staticSkinCache = new Int2IntOpenHashMap(64);
+        final Int2IntLinkedOpenHashMap staticSkinCache = new Int2IntLinkedOpenHashMap(64);
 
         TextureVariantSet(String prefixRoot, List<RandomEntityRule> rules, Map<Integer, ResourceLocation> indexedTextures) {
             this.prefixRoot = prefixRoot;
@@ -74,7 +74,7 @@ public final class RandomEntitiesManager implements IResourceManagerReloadListen
     }
 
     private volatile Map<ResourceLocation, TextureVariantSet> variantsByBase = Collections.emptyMap();
-    private final Int2ObjectOpenHashMap<SpawnInfo> spawnInfoCache = new Int2ObjectOpenHashMap<>(256);
+    private final Int2ObjectLinkedOpenHashMap<SpawnInfo> spawnInfoCache = new Int2ObjectLinkedOpenHashMap<>(256);
 
     private RandomEntitiesManager() {
     }
@@ -108,7 +108,7 @@ public final class RandomEntitiesManager implements IResourceManagerReloadListen
         }
         int entityId = entity.getEntityId();
         if (!set.hasDynamicRules) {
-            int cachedSkin = set.staticSkinCache.get(entityId);
+            int cachedSkin = set.staticSkinCache.getAndMoveToLast(entityId);
             if (cachedSkin >= 1) {
                 return set.getSkin(baseTexture, cachedSkin);
             }
@@ -116,8 +116,8 @@ public final class RandomEntitiesManager implements IResourceManagerReloadListen
         SpawnInfo spawn = getOrCaptureSpawnInfo(entity, entityId);
         int chosen = evaluateSkinIndex(entity, set, spawn.biome(), spawn.y());
         if (!set.hasDynamicRules) {
-            if (set.staticSkinCache.size() >= MAX_CACHED_ENTITIES) {
-                set.staticSkinCache.clear();
+            while (set.staticSkinCache.size() >= MAX_CACHED_ENTITIES) {
+                set.staticSkinCache.removeFirstInt();
             }
             set.staticSkinCache.put(entityId, chosen);
         }
@@ -125,10 +125,10 @@ public final class RandomEntitiesManager implements IResourceManagerReloadListen
     }
 
     private SpawnInfo getOrCaptureSpawnInfo(Entity entity, int entityId) {
-        SpawnInfo info = spawnInfoCache.get(entityId);
+        SpawnInfo info = spawnInfoCache.getAndMoveToLast(entityId);
         if (info == null) {
-            if (spawnInfoCache.size() >= MAX_CACHED_ENTITIES) {
-                spawnInfoCache.clear();
+            while (spawnInfoCache.size() >= MAX_CACHED_ENTITIES) {
+                spawnInfoCache.removeFirst();
             }
             Biome spawnBiome = entity.world != null ? entity.world.getBiome(entity.getPosition()) : null;
             int spawnY = Math.max(0, Math.min(255, (int) Math.floor(entity.posY)));

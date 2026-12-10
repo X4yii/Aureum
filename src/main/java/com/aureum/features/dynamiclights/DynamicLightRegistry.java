@@ -6,7 +6,6 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.item.EntityItem;
 import net.minecraft.entity.item.EntityTNTPrimed;
-import net.minecraft.entity.item.EntityXPOrb;
 import net.minecraft.entity.monster.EntityBlaze;
 import net.minecraft.entity.monster.EntityCreeper;
 import net.minecraft.entity.monster.EntityMagmaCube;
@@ -21,6 +20,7 @@ import net.minecraftforge.fluids.capability.CapabilityFluidHandler;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.ToIntFunction;
 
 public final class DynamicLightRegistry {
@@ -29,7 +29,9 @@ public final class DynamicLightRegistry {
     private static volatile ClassValue<ToIntFunction<Entity>> resolvedEntityProviders = createEntityClassValue();
 
     private static final IdentityHashMap<Item, Integer> STATIC_ITEM_LIGHTS = new IdentityHashMap<>(16);
-    private static final IdentityHashMap<Item, Int2IntOpenHashMap> ITEM_LIGHT_CACHE = new IdentityHashMap<>(64);
+    private static final AtomicLong STATIC_REGISTRATION_VERSION = new AtomicLong(0L);
+    private static final Map<Item, Int2IntOpenHashMap> ITEM_LIGHT_CACHE = new ConcurrentHashMap<>(64);
+    private static final java.util.Set<Item> NO_FLUID_CAP_ITEMS = ConcurrentHashMap.newKeySet(128);
     private static volatile boolean defaultsRegistered = false;
 
     static {
@@ -98,22 +100,27 @@ public final class DynamicLightRegistry {
         if (item != null) {
             synchronized (STATIC_ITEM_LIGHTS) {
                 STATIC_ITEM_LIGHTS.put(item, Math.max(0, Math.min(15, lightLevel)));
-            }
-            synchronized (ITEM_LIGHT_CACHE) {
+                STATIC_REGISTRATION_VERSION.incrementAndGet();
                 ITEM_LIGHT_CACHE.remove(item);
             }
         }
     }
 
     public static int getEntityLightLevel(Entity entity) {
+        return getEntityLightLevel(entity, false);
+    }
+
+    public static int getEntityLightLevel(Entity entity, boolean submergedInLiquid) {
+        if (entity == null) {
+            return 0;
+        }
         int level = entity.isBurning() ? 15 : 0;
-        boolean submerged = entity.isInWater();
 
         if (entity instanceof EntityLivingBase living) {
-            level = Math.max(level, getHeldItemLight(living.getHeldItemMainhand(), submerged));
-            level = Math.max(level, getHeldItemLight(living.getHeldItemOffhand(), submerged));
+            level = Math.max(level, getHeldItemLight(living.getHeldItemMainhand(), submergedInLiquid));
+            level = Math.max(level, getHeldItemLight(living.getHeldItemOffhand(), submergedInLiquid));
         } else if (entity instanceof EntityItem itemEntity) {
-            level = Math.max(level, getHeldItemLight(itemEntity.getItem(), submerged));
+            level = Math.max(level, getHeldItemLight(itemEntity.getItem(), submergedInLiquid));
         }
 
         ToIntFunction<Entity> provider = resolvedEntityProviders.get(entity.getClass());
@@ -127,18 +134,24 @@ public final class DynamicLightRegistry {
         if (stack == null || stack.isEmpty()) {
             return 0;
         }
-        if (submerged && isExtinguishedInWater(stack.getItem())) {
+        if (submerged && isExtinguishedInLiquid(stack.getItem())) {
             return 0;
         }
         return getItemLightLevel(stack);
     }
 
-    private static boolean isExtinguishedInWater(Item item) {
+    public static boolean isExtinguishedInLiquid(Item item) {
+        if (item == null) {
+            return false;
+        }
         if (item == Items.BLAZE_ROD || item == Items.BLAZE_POWDER) {
             return true;
         }
         if (item instanceof ItemBlock ib) {
             Block b = ib.getBlock();
+            if (b == null) {
+                return false;
+            }
             return b == net.minecraft.init.Blocks.TORCH
                     || b == net.minecraft.init.Blocks.REDSTONE_TORCH
                     || b == net.minecraft.init.Blocks.LIT_PUMPKIN;
@@ -156,23 +169,48 @@ public final class DynamicLightRegistry {
                 && !(item instanceof net.minecraft.item.ItemSword)
                 && !(item instanceof net.minecraft.item.ItemTool)
                 && !(item instanceof net.minecraft.item.ItemBow)
-                && !(item instanceof net.minecraft.item.ItemArmor);
-        if (!checkFluid || !stack.hasCapability(CapabilityFluidHandler.FLUID_HANDLER_ITEM_CAPABILITY, null)) {
-            int meta = item.isDamageable() ? 0 : stack.getMetadata();
-            synchronized (ITEM_LIGHT_CACHE) {
-                Int2IntOpenHashMap byMeta = ITEM_LIGHT_CACHE.get(item);
-                if (byMeta != null && byMeta.containsKey(meta)) {
-                    return byMeta.get(meta);
-                }
+                && !(item instanceof net.minecraft.item.ItemArmor)
+                && !NO_FLUID_CAP_ITEMS.contains(item);
+        if (!checkFluid) {
+            return lookupOrComputeStaticItemLight(stack, item);
+        }
+        boolean hasFluidCap;
+        try {
+            hasFluidCap = stack.hasCapability(CapabilityFluidHandler.FLUID_HANDLER_ITEM_CAPABILITY, null);
+        } catch (Throwable ignored) {
+            return lookupOrComputeStaticItemLight(stack, item);
+        }
+        if (!hasFluidCap) {
+            if (!stack.hasTagCompound()) {
+                NO_FLUID_CAP_ITEMS.add(item);
             }
-            int computed = computeItemLightLevel(stack, item, false);
-            synchronized (ITEM_LIGHT_CACHE) {
-                Int2IntOpenHashMap byMeta = ITEM_LIGHT_CACHE.computeIfAbsent(item, k -> new Int2IntOpenHashMap(4));
-                byMeta.put(meta, computed);
-            }
-            return computed;
+            return lookupOrComputeStaticItemLight(stack, item);
         }
         return computeItemLightLevel(stack, item, true);
+    }
+
+    private static int lookupOrComputeStaticItemLight(ItemStack stack, Item item) {
+        int meta = item.isDamageable() ? 0 : stack.getMetadata();
+        Int2IntOpenHashMap byMeta = ITEM_LIGHT_CACHE.get(item);
+        if (byMeta != null) {
+            synchronized (byMeta) {
+                int cached = byMeta.getOrDefault(meta, -1);
+                if (cached >= 0) {
+                    return cached;
+                }
+            }
+        }
+        long versionBefore = STATIC_REGISTRATION_VERSION.get();
+        int computed = computeItemLightLevel(stack, item, false);
+        synchronized (STATIC_ITEM_LIGHTS) {
+            if (STATIC_REGISTRATION_VERSION.get() == versionBefore) {
+                Int2IntOpenHashMap map = ITEM_LIGHT_CACHE.computeIfAbsent(item, k -> new Int2IntOpenHashMap(4));
+                synchronized (map) {
+                    map.put(meta, computed);
+                }
+            }
+        }
+        return computed;
     }
 
     @SuppressWarnings("deprecation")

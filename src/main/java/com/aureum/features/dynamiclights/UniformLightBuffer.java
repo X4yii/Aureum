@@ -5,7 +5,7 @@ import com.aureum.engine.backend.gl45.PersistentGlBuffer;
 import org.lwjgl.system.MemoryUtil;
 
 public final class UniformLightBuffer {
-    public static final int UBO_BINDING = 1;
+    public static final int UBO_BINDING = EngineConstants.DYNAMIC_LIGHTS_UBO_BINDING;
     public static final int FRAMES_IN_FLIGHT = EngineConstants.FRAMES_IN_FLIGHT;
     public static final int UBO_BYTES = 16 + DynamicLightManager.MAX_LIGHTS * 16 * 2;
     public static final int SLOT_STRIDE_BYTES = (UBO_BYTES + 255) & ~255;

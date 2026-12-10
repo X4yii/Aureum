@@ -1,14 +1,15 @@
 package com.aureum.engine.pipeline;
 
 import com.aureum.AureumMod;
+import com.aureum.mixin.client.TileEntityRendererDispatcherAccessor;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.BufferBuilder;
-import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher;
 import net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer;
 import net.minecraft.tileentity.TileEntity;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -17,6 +18,7 @@ import java.util.Set;
 public final class FastTesrBatcher {
     private final List<TileEntity> fastQueue = new ArrayList<>(64);
     private final List<TileEntitySpecialRenderer<TileEntity>> fastRenderers = new ArrayList<>(64);
+    private boolean[] fastNeedsLoadCheck = new boolean[64];
     private final Set<Class<?>> warnedTesrClasses = Collections.newSetFromMap(new IdentityHashMap<>());
     private int lastBatchedCount = 0;
 
@@ -25,10 +27,15 @@ public final class FastTesrBatcher {
         fastRenderers.clear();
     }
 
-    public boolean tryEnqueue(TileEntity te, TileEntitySpecialRenderer<TileEntity> renderer) {
-        if (renderer == null || !te.hasFastRenderer()) {
+    public boolean tryEnqueue(TileEntity te, TileEntitySpecialRenderer<TileEntity> renderer, boolean needsLoadCheck) {
+        if (te == null || renderer == null || !te.hasFastRenderer()) {
             return false;
         }
+        int idx = fastQueue.size();
+        if (idx >= fastNeedsLoadCheck.length) {
+            fastNeedsLoadCheck = Arrays.copyOf(fastNeedsLoadCheck, fastNeedsLoadCheck.length * 2);
+        }
+        fastNeedsLoadCheck[idx] = needsLoadCheck;
         fastQueue.add(te);
         fastRenderers.add(renderer);
         return true;
@@ -41,16 +48,12 @@ public final class FastTesrBatcher {
         }
 
         TileEntityRendererDispatcher dispatcher = TileEntityRendererDispatcher.instance;
-        Tessellator tessellator = Tessellator.getInstance();
-        BufferBuilder buffer = tessellator.getBuffer();
+        BufferBuilder buffer = ((TileEntityRendererDispatcherAccessor) dispatcher).getBatchBuffer().getBuffer();
         dispatcher.preDrawBatch();
         try {
             for (int i = 0, n = fastQueue.size(); i < n; i++) {
                 TileEntity te = fastQueue.get(i);
-                if (te.isInvalid() || (world != null && !world.isBlockLoaded(te.getPos(), false))) {
-                    continue;
-                }
-                if (te.getDistanceSq(camX, camY, camZ) >= te.getMaxRenderDistanceSquared()) {
+                if (te.isInvalid() || (fastNeedsLoadCheck[i] && world != null && !world.isBlockLoaded(te.getPos(), false))) {
                     continue;
                 }
                 TileEntitySpecialRenderer<TileEntity> renderer = fastRenderers.get(i);

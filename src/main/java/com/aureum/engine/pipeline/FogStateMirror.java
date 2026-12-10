@@ -15,6 +15,7 @@ public final class FogStateMirror {
     private static float colorR = 0.0f;
     private static float colorG = 0.0f;
     private static float colorB = 0.0f;
+    private static int internalApplyDepth = 0;
 
     private static final boolean[] stackEnabled = new boolean[MAX_STACK_DEPTH];
     private static final int[] stackGlMode = new int[MAX_STACK_DEPTH];
@@ -32,38 +33,60 @@ public final class FogStateMirror {
     private FogStateMirror() {
     }
 
+    public static void beginInternalApply() {
+        internalApplyDepth++;
+    }
+
+    public static void endInternalApply() {
+        if (internalApplyDepth > 0) {
+            internalApplyDepth--;
+        }
+    }
+
     public static void onEnableFog() {
-        enabled = true;
+        if (internalApplyDepth == 0) {
+            enabled = true;
+        }
     }
 
     public static void onDisableFog() {
-        enabled = false;
+        if (internalApplyDepth == 0) {
+            enabled = false;
+        }
     }
 
     public static void onSetFog(int mode) {
-        glMode = mode;
+        if (internalApplyDepth == 0) {
+            glMode = mode;
+        }
     }
 
     public static void onSetFogStart(float value) {
-        start = value;
+        if (internalApplyDepth == 0) {
+            start = value;
+        }
     }
 
     public static void onSetFogEnd(float value) {
-        end = value;
+        if (internalApplyDepth == 0) {
+            end = value;
+        }
     }
 
     public static void onSetFogDensity(float value) {
-        density = value;
+        if (internalApplyDepth == 0) {
+            density = value;
+        }
     }
 
     public static void onFogi(int pname, int param) {
-        if (pname == GL11.GL_FOG_MODE) {
+        if (internalApplyDepth == 0 && pname == GL11.GL_FOG_MODE) {
             glMode = param;
         }
     }
 
     public static void onFogBuffer(int pname, FloatBuffer param) {
-        if (pname == GL11.GL_FOG_COLOR && param != null && param.remaining() >= 3) {
+        if (internalApplyDepth == 0 && pname == GL11.GL_FOG_COLOR && param != null && param.remaining() >= 3) {
             int pos = param.position();
             colorR = param.get(pos);
             colorG = param.get(pos + 1);
@@ -154,6 +177,7 @@ public final class FogStateMirror {
         colorR = 0.0f;
         colorG = 0.0f;
         colorB = 0.0f;
+        internalApplyDepth = 0;
         stackDepth = 0;
         overflowDepth = 0;
     }

@@ -10,7 +10,7 @@ import com.aureum.features.entitymodels.cem.expr.CemRenderParam;
 import com.aureum.features.entitymodels.cem.expr.CemSmootherStore;
 import com.aureum.features.entitymodels.cem.expr.CemSymbolResolver;
 import com.aureum.features.entitymodels.cem.model.CemModelDefinition;
-import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectLinkedOpenHashMap;
 import net.minecraft.client.model.ModelRenderer;
 
 import java.util.List;
@@ -19,10 +19,10 @@ import java.util.Map;
 
 public final class CemModelUpdater {
     public static final class SharedState {
-        private static final int MAX_TRACKED_ENTITIES = 4096;
+        public static final int MAX_TRACKED_ENTITIES = 4096;
         private static final double[] EMPTY = new double[0];
         private int varCount;
-        private final Int2ObjectOpenHashMap<double[]> entityVars = new Int2ObjectOpenHashMap<>(32);
+        private final Int2ObjectLinkedOpenHashMap<double[]> entityVars = new Int2ObjectLinkedOpenHashMap<>(32);
         private final CemSmootherStore smoothers = new CemSmootherStore();
 
         void setVarCount(int count) {
@@ -33,15 +33,23 @@ public final class CemModelUpdater {
             if (varCount == 0) {
                 return EMPTY;
             }
-            double[] arr = entityVars.get(entityId);
+            double[] arr = entityVars.getAndMoveToLast(entityId);
             if (arr == null) {
-                if (entityVars.size() >= MAX_TRACKED_ENTITIES) {
-                    entityVars.clear();
+                while (entityVars.size() >= MAX_TRACKED_ENTITIES) {
+                    entityVars.removeFirst();
                 }
                 arr = new double[varCount];
                 entityVars.put(entityId, arr);
             }
             return arr;
+        }
+
+        public int getTrackedEntityVarCount() {
+            return entityVars.size();
+        }
+
+        public boolean hasEntityVars(int entityId) {
+            return entityVars.containsKey(entityId);
         }
 
         CemSmootherStore getSmoothers() {

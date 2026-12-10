@@ -113,6 +113,10 @@ public final class CustomColormapManager implements IResourceManagerReloadListen
             return underwater != null || underlava != null || underwaterFixed >= 0 || underlavaFixed >= 0
                     || !fogByDim.isEmpty() || !fogFixedByDim.isEmpty();
         }
+
+        public boolean hasSkyOverrides() {
+            return !skyByDim.isEmpty() || !skyFixedByDim.isEmpty();
+        }
     }
 
     private volatile ColormapSnapshot snapshot = ColormapSnapshot.EMPTY;
@@ -126,6 +130,10 @@ public final class CustomColormapManager implements IResourceManagerReloadListen
 
     public boolean hasFogColormaps() {
         return snapshot.hasFogOverrides();
+    }
+
+    public boolean hasSkyColormaps() {
+        return snapshot.hasSkyOverrides();
     }
 
     public ColormapSnapshot getSnapshot() {

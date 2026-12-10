@@ -178,7 +178,15 @@ public final class CemExpressionCompiler {
                 } else if (match(Type.SLASH)) {
                     CemExpr a = left;
                     CemExpr b = parseUnary();
-                    left = foldBinary(a, b, s -> a.eval(s) / b.eval(s));
+                    left = foldBinary(a, b, s -> {
+                        double x = a.eval(s);
+                        double y = b.eval(s);
+                        if (y == 0.0 || !Double.isFinite(x) || !Double.isFinite(y)) {
+                            return 0.0;
+                        }
+                        double res = x / y;
+                        return Double.isFinite(res) ? res : 0.0;
+                    });
                 } else if (match(Type.PERCENT)) {
                     CemExpr a = left;
                     CemExpr b = parseUnary();

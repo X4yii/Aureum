@@ -18,13 +18,16 @@ public final class CemReflectionPartLookup {
     }
 
     public static ModelRenderer getSingle(ModelBase model, Class<?> ownerClass, int index) {
+        if (model == null || ownerClass == null || index < 0) {
+            return null;
+        }
         Field[] fields = SINGLE_CACHE.computeIfAbsent(ownerClass, cls -> collectFields(cls, ModelRenderer.class));
-        if (index < 0 || index >= fields.length) {
+        if (index >= fields.length) {
             return null;
         }
         try {
             return (ModelRenderer) fields[index].get(model);
-        } catch (IllegalAccessException ignored) {
+        } catch (IllegalAccessException | RuntimeException ignored) {
             return null;
         }
     }
@@ -36,6 +39,9 @@ public final class CemReflectionPartLookup {
             String partName,
             String prefix
     ) {
+        if (model == null || ownerClass == null || partName == null || prefix == null || arrayFieldIndex < 0) {
+            return null;
+        }
         if (!partName.startsWith(prefix)) {
             return null;
         }
@@ -46,14 +52,14 @@ public final class CemReflectionPartLookup {
             return null;
         }
         Field[] arrayFields = ARRAY_CACHE.computeIfAbsent(ownerClass, cls -> collectFields(cls, ModelRenderer[].class));
-        if (arrayFieldIndex < 0 || arrayFieldIndex >= arrayFields.length) {
+        if (arrayFieldIndex >= arrayFields.length) {
             return null;
         }
         try {
             ModelRenderer[] arr = (ModelRenderer[]) arrayFields[arrayFieldIndex].get(model);
             int idx = oneBased - 1;
             return (arr != null && idx >= 0 && idx < arr.length) ? arr[idx] : null;
-        } catch (IllegalAccessException ignored) {
+        } catch (IllegalAccessException | RuntimeException ignored) {
             return null;
         }
     }
@@ -85,8 +91,11 @@ public final class CemReflectionPartLookup {
         List<Field> found = new ArrayList<>();
         for (Field f : cls.getDeclaredFields()) {
             if (f.getType() == targetType) {
-                f.setAccessible(true);
-                found.add(f);
+                try {
+                    f.setAccessible(true);
+                    found.add(f);
+                } catch (RuntimeException ignored) {
+                }
             }
         }
         return found.toArray(new Field[0]);

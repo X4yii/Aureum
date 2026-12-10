@@ -28,34 +28,6 @@ public final class DynamicLightSampler {
         return computeEntitySampleYOffset(entity.getEyeHeight(), entity.height);
     }
 
-    public static float evalContinuousLight(
-            double[] posX,
-            double[] posY,
-            double[] posZ,
-            float[] lightLevel,
-            int activeCount,
-            double x,
-            double y,
-            double z,
-            OpacityVolumeGrid opacityGrid
-    ) {
-        if (activeCount <= 0 || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
-            return 0.0f;
-        }
-        float maxLight = 0.0f;
-        for (int i = 0; i < activeCount; i++) {
-            double adx = Math.abs(posX[i] - x);
-            double ady = Math.abs(posY[i] - y);
-            double adz = Math.abs(posZ[i] - z);
-            float effectiveDist = Math.max(0.0f, (float) (adx + ady + adz) - 0.5f);
-            float contrib = lightLevel[i] - effectiveDist;
-            if (contrib > maxLight) {
-                maxLight = contrib;
-            }
-        }
-        return Math.max(0.0f, Math.min(15.0f, maxLight));
-    }
-
     public static int combineLightmapCoord(int baseCombined, int dynCoord) {
         if (dynCoord <= 0) {
             return baseCombined;

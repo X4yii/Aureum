@@ -39,6 +39,9 @@ public final class OpacityVolumeGrid {
     private int originZ = Integer.MIN_VALUE;
     private boolean valid = false;
     private boolean gpuDirty = true;
+    private boolean fullGpuUploadNeeded = true;
+    private int uploadMinX, uploadMinY, uploadMinZ;
+    private int uploadMaxX, uploadMaxY, uploadMaxZ;
 
     private boolean hasPendingDirtyBox = false;
     private int dirtyWorldMinX, dirtyWorldMinY, dirtyWorldMinZ;
@@ -81,7 +84,14 @@ public final class OpacityVolumeGrid {
             rebuildBox(world, 0, 0, 0, SIZE_X, SIZE_Y, SIZE_Z);
             valid = true;
             gpuDirty = true;
+            fullGpuUploadNeeded = true;
             hasPendingDirtyBox = false;
+            uploadMinX = 0;
+            uploadMinY = 0;
+            uploadMinZ = 0;
+            uploadMaxX = 0;
+            uploadMaxY = 0;
+            uploadMaxZ = 0;
             rebuiltAll = true;
         } else {
             int dx = targetOx - originX;
@@ -105,6 +115,7 @@ public final class OpacityVolumeGrid {
                     fillShiftedEdges(world, dx, dy, dz);
                 }
                 gpuDirty = true;
+                fullGpuUploadNeeded = true;
             }
         }
 
@@ -113,22 +124,40 @@ public final class OpacityVolumeGrid {
         }
 
         if (gpuDirty && textureId != 0 && uploadBuffer != null) {
-            uploadBuffer.clear();
-            uploadBuffer.put(opacity, 0, VOXEL_COUNT);
-            uploadBuffer.flip();
             try (var ignored = GLStateTracker.pushPixelUnpackState()) {
                 GlStateManager.setActiveTexture(GL13.GL_TEXTURE0);
                 GL13.glActiveTexture(GL13.GL_TEXTURE0);
-                GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1);
                 GL11.glBindTexture(GL12.GL_TEXTURE_3D, textureId);
-                GL12.glTexSubImage3D(
-                        GL12.GL_TEXTURE_3D, 0, 0, 0, 0,
-                        SIZE_X, SIZE_Y, SIZE_Z,
-                        GL30.GL_RED_INTEGER, GL11.GL_UNSIGNED_BYTE, uploadBuffer
-                );
+                if (fullGpuUploadNeeded || uploadMinX >= uploadMaxX || uploadMinY >= uploadMaxY || uploadMinZ >= uploadMaxZ) {
+                    uploadBuffer.clear();
+                    uploadBuffer.put(opacity, 0, VOXEL_COUNT);
+                    uploadBuffer.flip();
+                    GL12.glTexSubImage3D(
+                            GL12.GL_TEXTURE_3D, 0, 0, 0, 0,
+                            SIZE_X, SIZE_Y, SIZE_Z,
+                            GL30.GL_RED_INTEGER, GL11.GL_UNSIGNED_BYTE, uploadBuffer
+                    );
+                } else {
+                    int w = uploadMaxX - uploadMinX;
+                    int h = uploadMaxY - uploadMinY;
+                    int d = uploadMaxZ - uploadMinZ;
+                    uploadBuffer.clear();
+                    for (int lz = uploadMinZ; lz < uploadMaxZ; lz++) {
+                        for (int ly = uploadMinY; ly < uploadMaxY; ly++) {
+                            uploadBuffer.put(opacity, index(uploadMinX, ly, lz), w);
+                        }
+                    }
+                    uploadBuffer.flip();
+                    GL12.glTexSubImage3D(
+                            GL12.GL_TEXTURE_3D, 0, uploadMinX, uploadMinY, uploadMinZ,
+                            w, h, d,
+                            GL30.GL_RED_INTEGER, GL11.GL_UNSIGNED_BYTE, uploadBuffer
+                    );
+                }
                 GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
             }
             gpuDirty = false;
+            fullGpuUploadNeeded = false;
             return true;
         }
         return false;
@@ -148,6 +177,21 @@ public final class OpacityVolumeGrid {
         int lz1 = Math.min(SIZE_Z, dirtyWorldMaxZ - originZ + 1);
         if (lx0 < lx1 && ly0 < ly1 && lz0 < lz1) {
             rebuildBox(world, lx0, ly0, lz0, lx1, ly1, lz1);
+            if (!gpuDirty) {
+                uploadMinX = lx0;
+                uploadMinY = ly0;
+                uploadMinZ = lz0;
+                uploadMaxX = lx1;
+                uploadMaxY = ly1;
+                uploadMaxZ = lz1;
+            } else {
+                uploadMinX = Math.min(uploadMinX, lx0);
+                uploadMinY = Math.min(uploadMinY, ly0);
+                uploadMinZ = Math.min(uploadMinZ, lz0);
+                uploadMaxX = Math.max(uploadMaxX, lx1);
+                uploadMaxY = Math.max(uploadMaxY, ly1);
+                uploadMaxZ = Math.max(uploadMaxZ, lz1);
+            }
             gpuDirty = true;
             ChunkLoadMetrics.getInstance().recordOpacityRebuild();
             return true;
@@ -226,94 +270,6 @@ public final class OpacityVolumeGrid {
         this.hasPendingDirtyBox = false;
     }
 
-    public int computeRayOpacityAttenuation(double x0, double y0, double z0, double x1, double y1, double z1) {
-        if (!valid) {
-            return 0;
-        }
-        int cx = (int) Math.floor(x0);
-        int cy = (int) Math.floor(y0);
-        int cz = (int) Math.floor(z0);
-        int ex = (int) Math.floor(x1);
-        int ey = (int) Math.floor(y1);
-        int ez = (int) Math.floor(z1);
-        if (cx == ex && cy == ey && cz == ez) {
-            return 0;
-        }
-
-        double dx = x1 - x0;
-        double dy = y1 - y0;
-        double dz = z1 - z0;
-
-        int stepX = dx > 0.0 ? 1 : (dx < 0.0 ? -1 : 0);
-        int stepY = dy > 0.0 ? 1 : (dy < 0.0 ? -1 : 0);
-        int stepZ = dz > 0.0 ? 1 : (dz < 0.0 ? -1 : 0);
-
-        double tDeltaX = stepX != 0 ? Math.abs(1.0 / dx) : Double.POSITIVE_INFINITY;
-        double tDeltaY = stepY != 0 ? Math.abs(1.0 / dy) : Double.POSITIVE_INFINITY;
-        double tDeltaZ = stepZ != 0 ? Math.abs(1.0 / dz) : Double.POSITIVE_INFINITY;
-
-        double tMaxX = stepX > 0 ? ((cx + 1.0 - x0) / dx) : (stepX < 0 ? ((x0 - cx) / -dx) : Double.POSITIVE_INFINITY);
-        double tMaxY = stepY > 0 ? ((cy + 1.0 - y0) / dy) : (stepY < 0 ? ((y0 - cy) / -dy) : Double.POSITIVE_INFINITY);
-        double tMaxZ = stepZ > 0 ? ((cz + 1.0 - z0) / dz) : (stepZ < 0 ? ((z0 - cz) / -dz) : Double.POSITIVE_INFINITY);
-
-        int accumulated = 0;
-        final double eps = 1e-6;
-        for (int iter = 0; iter < 64; iter++) {
-            double minT = Math.min(tMaxX, Math.min(tMaxY, tMaxZ));
-            if (minT >= 1.0) {
-                break;
-            }
-            boolean advX = stepX != 0 && tMaxX <= minT + eps;
-            boolean advY = stepY != 0 && tMaxY <= minT + eps;
-            boolean advZ = stepZ != 0 && tMaxZ <= minT + eps;
-
-            if (advX && advZ
-                    && getVoxelOpacityWorld(cx + stepX, cy, cz) >= SOLID_OPACITY
-                    && getVoxelOpacityWorld(cx, cy, cz + stepZ) >= SOLID_OPACITY) {
-                return SOLID_OPACITY;
-            }
-            if (advX && advY
-                    && getVoxelOpacityWorld(cx + stepX, cy, cz) >= SOLID_OPACITY
-                    && getVoxelOpacityWorld(cx, cy + stepY, cz) >= SOLID_OPACITY) {
-                return SOLID_OPACITY;
-            }
-            if (advY && advZ
-                    && getVoxelOpacityWorld(cx, cy + stepY, cz) >= SOLID_OPACITY
-                    && getVoxelOpacityWorld(cx, cy, cz + stepZ) >= SOLID_OPACITY) {
-                return SOLID_OPACITY;
-            }
-
-            if (advX) {
-                cx += stepX;
-                tMaxX += tDeltaX;
-            }
-            if (advY) {
-                cy += stepY;
-                tMaxY += tDeltaY;
-            }
-            if (advZ) {
-                cz += stepZ;
-                tMaxZ += tDeltaZ;
-            }
-
-            if (cx == ex && cy == ey && cz == ez) {
-                break;
-            }
-
-            int op = getVoxelOpacityWorld(cx, cy, cz);
-            if (op >= SOLID_OPACITY) {
-                return SOLID_OPACITY;
-            }
-            if (op > 0) {
-                accumulated += op;
-                if (accumulated >= SOLID_OPACITY) {
-                    return SOLID_OPACITY;
-                }
-            }
-        }
-        return accumulated;
-    }
-
     void shiftOverlap(int dx, int dy, int dz) {
         System.arraycopy(opacity, 0, shiftScratch, 0, VOXEL_COUNT);
         int overlapX0 = Math.max(0, -dx);
@@ -370,10 +326,17 @@ public final class OpacityVolumeGrid {
         for (int lz = lz0; lz < lz1; lz++) {
             int wz = originZ + lz;
             int cz = wz >> 4;
+            int cachedCx = Integer.MIN_VALUE;
+            Chunk chunk = null;
+            boolean emptyChunk = true;
             for (int lx = lx0; lx < lx1; lx++) {
                 int wx = originX + lx;
-                Chunk chunk = provider.getLoadedChunk(wx >> 4, cz);
-                boolean emptyChunk = chunk == null || chunk.isEmpty();
+                int cx = wx >> 4;
+                if (cx != cachedCx) {
+                    cachedCx = cx;
+                    chunk = provider.getLoadedChunk(cx, cz);
+                    emptyChunk = chunk == null || chunk.isEmpty();
+                }
                 for (int ly = ly0; ly < ly1; ly++) {
                     int wy = originY + ly;
                     int op = 0;
@@ -415,7 +378,14 @@ public final class OpacityVolumeGrid {
     public void invalidate() {
         valid = false;
         gpuDirty = true;
+        fullGpuUploadNeeded = true;
         hasPendingDirtyBox = false;
+        uploadMinX = 0;
+        uploadMinY = 0;
+        uploadMinZ = 0;
+        uploadMaxX = 0;
+        uploadMaxY = 0;
+        uploadMaxZ = 0;
     }
 
     public void destroy() {

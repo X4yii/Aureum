@@ -1,10 +1,12 @@
 package com.aureum.features.animations;
 
 import com.aureum.AureumMod;
-import com.aureum.core.DynamicFpsController;
+import com.aureum.compat.ecosystem.ExternalSpriteSyncBridge;
 import com.aureum.engine.WorldRenderer;
+import com.aureum.features.fpsreducer.FpsReducerController;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -15,7 +17,9 @@ public final class SmartAnimationTracker {
     private static final AtomicInteger NEXT_ID = new AtomicInteger(0);
     private static final AtomicInteger GENERATION = new AtomicInteger(0);
     private static final BitSet VISIBLE_THIS_FRAME = new BitSet(256);
+    private static final Object REGISTRY_LOCK = new Object();
 
+    private static volatile TextureAtlasSprite[] spritesById = new TextureAtlasSprite[256];
     private static int lastUpdatedCount = 0;
     private static int lastTotalCount = 0;
     private static int tickUpdatedCount = 0;
@@ -36,8 +40,30 @@ public final class SmartAnimationTracker {
         if (GENERATION.get() != gen) {
             return -1;
         }
-        Integer assigned = SPRITE_IDS.computeIfAbsent(sprite, k -> GENERATION.get() == gen ? NEXT_ID.getAndIncrement() : null);
+        Integer assigned = SPRITE_IDS.computeIfAbsent(sprite, k -> {
+            if (GENERATION.get() != gen) {
+                return null;
+            }
+            int id = NEXT_ID.getAndIncrement();
+            recordSpriteById(id, k);
+            return id;
+        });
         return assigned != null ? assigned : -1;
+    }
+
+    private static void recordSpriteById(int id, TextureAtlasSprite sprite) {
+        synchronized (REGISTRY_LOCK) {
+            TextureAtlasSprite[] table = spritesById;
+            if (id >= table.length) {
+                int newLen = table.length;
+                while (newLen <= id) {
+                    newLen = newLen << 1;
+                }
+                table = Arrays.copyOf(table, newLen);
+                spritesById = table;
+            }
+            table[id] = sprite;
+        }
     }
 
     public static void beginVisibleCollection() {
@@ -61,6 +87,46 @@ public final class SmartAnimationTracker {
         }
     }
 
+    public static void syncExternalVisibleSprites() {
+        if (!AureumMod.getConfig().enableExternalSpriteSync
+                || !ExternalSpriteSyncBridge.isActive()
+                || !WorldRenderer.getInstance().isActive()) {
+            return;
+        }
+        if (FpsReducerController.getInstance().shouldPauseAnimations()) {
+            return;
+        }
+        TextureAtlasSprite[] table = spritesById;
+        int count = Math.min(NEXT_ID.get(), table.length);
+        if (count <= 0) {
+            return;
+        }
+        boolean smart = AureumMod.getConfig().enableSmartAnimations;
+        if (!smart) {
+            for (int i = 0; i < count; i++) {
+                TextureAtlasSprite sprite = table[i];
+                if (sprite != null) {
+                    ExternalSpriteSyncBridge.activate(sprite);
+                }
+            }
+            return;
+        }
+        for (int id = VISIBLE_THIS_FRAME.nextSetBit(0); id >= 0 && id < count; id = VISIBLE_THIS_FRAME.nextSetBit(id + 1)) {
+            TextureAtlasSprite sprite = table[id];
+            if (sprite != null) {
+                ExternalSpriteSyncBridge.activate(sprite);
+            }
+        }
+        for (int i = 0; i < count; i++) {
+            if (!VISIBLE_THIS_FRAME.get(i)) {
+                TextureAtlasSprite sprite = table[i];
+                if (sprite != null && isAlwaysAnimated(sprite)) {
+                    ExternalSpriteSyncBridge.activate(sprite);
+                }
+            }
+        }
+    }
+
     public static void beginTextureTick() {
         lastUpdatedCount = tickUpdatedCount;
         lastTotalCount = tickTotalCount;
@@ -73,14 +139,14 @@ public final class SmartAnimationTracker {
             return false;
         }
         tickTotalCount++;
-        if (DynamicFpsController.shouldPauseAnimations()) {
+        if (FpsReducerController.getInstance().shouldPauseAnimations()) {
             return false;
         }
         if (!AureumMod.getConfig().enableSmartAnimations || !WorldRenderer.getInstance().isActive()) {
             tickUpdatedCount++;
             return true;
         }
-        if (isAlwaysAnimated(sprite)) {
+        if (!sprite.hasAnimationMetadata() || isAlwaysAnimated(sprite)) {
             tickUpdatedCount++;
             return true;
         }
@@ -141,6 +207,9 @@ public final class SmartAnimationTracker {
         SPRITE_IDS.clear();
         ALWAYS_ANIMATED_CACHE.clear();
         NEXT_ID.set(0);
+        synchronized (REGISTRY_LOCK) {
+            spritesById = new TextureAtlasSprite[256];
+        }
         VISIBLE_THIS_FRAME.clear();
         lastUpdatedCount = 0;
         lastTotalCount = 0;

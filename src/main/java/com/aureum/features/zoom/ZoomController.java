@@ -12,17 +12,31 @@ import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import org.lwjgl.input.Keyboard;
 
 public final class ZoomController {
-    public static final float MIN_SCROLL_DIVISOR = EngineConfig.MIN_ZOOM_DIVISOR;
-    public static final float MAX_SCROLL_DIVISOR = EngineConfig.MAX_ZOOM_DIVISOR;
+    private static final float KEY_REPEAT_DELAY_SEC = 0.25f;
+    private static final float KEY_REPEAT_INTERVAL_SEC = 0.08f;
 
     private static final ZoomController INSTANCE = new ZoomController();
     private static KeyBinding zoomKey;
+    private static KeyBinding zoomInKey;
+    private static KeyBinding zoomOutKey;
+    private static KeyBinding zoomResetKey;
 
+    private float progress = 0.0f;
+    private float easedProgress = 0.0f;
     private float currentDivisor = 1.0f;
     private float activeScrollDivisor = 4.0f;
-    private boolean wasZoomHeld = false;
+    private float smoothedTargetDivisor = 4.0f;
+    private boolean hasRememberedScroll = false;
+    private boolean wasZoomActive = false;
+    private boolean prevZoomKeyDown = false;
+    private boolean prevResetKeyDown = false;
+    private boolean toggledActive = false;
+    private boolean persistentSuspended = false;
+    private EngineConfig.ZoomMode lastZoomMode = null;
+    private float keyInHoldSec = 0.0f;
+    private float keyOutHoldSec = 0.0f;
+    private boolean settingsCaptured = false;
     private boolean savedSmoothCamera = false;
-    private boolean hasSavedSmoothCamera = false;
     private float savedMouseSensitivity = -1.0f;
     private long lastFrameNs = 0L;
 
@@ -38,37 +52,56 @@ public final class ZoomController {
             zoomKey = new KeyBinding("key.aureum.zoom", Keyboard.KEY_C, "key.categories.aureum");
             ClientRegistry.registerKeyBinding(zoomKey);
         }
+        if (zoomInKey == null) {
+            zoomInKey = new KeyBinding("key.aureum.zoom_in", Keyboard.KEY_NONE, "key.categories.aureum");
+            ClientRegistry.registerKeyBinding(zoomInKey);
+        }
+        if (zoomOutKey == null) {
+            zoomOutKey = new KeyBinding("key.aureum.zoom_out", Keyboard.KEY_NONE, "key.categories.aureum");
+            ClientRegistry.registerKeyBinding(zoomOutKey);
+        }
+        if (zoomResetKey == null) {
+            zoomResetKey = new KeyBinding("key.aureum.zoom_reset", Keyboard.KEY_NONE, "key.categories.aureum");
+            ClientRegistry.registerKeyBinding(zoomResetKey);
+        }
     }
 
     public boolean isZoomActive() {
         return AureumMod.getConfig().enableZoom && currentDivisor > 1.02f;
     }
 
+    public float getEasedProgress() {
+        return easedProgress;
+    }
+
     public boolean shouldHideHand() {
         EngineConfig cfg = AureumMod.getConfig();
-        return cfg.enableZoom && cfg.zoomHideHand && (wasZoomHeld || currentDivisor > 1.02f);
+        return cfg.enableZoom && cfg.zoomHideHand && (wasZoomActive || currentDivisor > 1.02f);
     }
 
-    public static float clampScrollDivisor(float value) {
-        if (Float.isNaN(value) || Float.isInfinite(value)) {
-            return 4.0f;
-        }
-        return Math.max(MIN_SCROLL_DIVISOR, Math.min(MAX_SCROLL_DIVISOR, value));
+    public boolean shouldSuppressBobbing() {
+        EngineConfig cfg = AureumMod.getConfig();
+        return cfg.enableZoom && cfg.zoomDisableBobbing && (wasZoomActive || currentDivisor > 1.02f);
     }
 
-    public static float stepDivisor(float current, float target, boolean smooth, float dtSeconds) {
-        if (!smooth) {
-            return target;
-        }
-        float alpha = 1.0f - (float) Math.exp(-16.0 * Math.max(0.0f, Math.min(0.1f, dtSeconds)));
-        float next = current + (target - current) * alpha;
-        return Math.abs(target - next) < 0.005f ? target : next;
+    public void resetScrollToBase() {
+        EngineConfig cfg = AureumMod.getConfig();
+        activeScrollDivisor = ZoomMath.clampDivisor(cfg.zoomDivisor);
+        hasRememberedScroll = false;
     }
 
     @SubscribeEvent
     public void onGuiOpen(GuiOpenEvent event) {
-        if (event.getGui() != null && wasZoomHeld) {
-            wasZoomHeld = false;
+        if (event.getGui() != null) {
+            toggledActive = false;
+            prevZoomKeyDown = false;
+            prevResetKeyDown = false;
+            keyInHoldSec = 0.0f;
+            keyOutHoldSec = 0.0f;
+            wasZoomActive = false;
+            progress = 0.0f;
+            easedProgress = 0.0f;
+            currentDivisor = 1.0f;
             restoreCameraSettings(Minecraft.getMinecraft());
         }
     }
@@ -88,71 +121,182 @@ public final class ZoomController {
         float dt = lastFrameNs == 0L ? 0.016f : (now - lastFrameNs) / 1_000_000_000.0f;
         lastFrameNs = now;
 
-        boolean held = cfg.enableZoom && zoomKey != null && zoomKey.isKeyDown() && mc.currentScreen == null;
-        if (held && !wasZoomHeld) {
-            activeScrollDivisor = clampScrollDivisor(cfg.zoomDivisor);
-            savedSmoothCamera = mc.gameSettings.smoothCamera;
-            hasSavedSmoothCamera = true;
-            savedMouseSensitivity = mc.gameSettings.mouseSensitivity;
-        } else if (!held && wasZoomHeld) {
+        EngineConfig.ZoomMode mode = cfg.zoomMode != null ? cfg.zoomMode : EngineConfig.ZoomMode.HOLD;
+        if (mode != lastZoomMode) {
+            lastZoomMode = mode;
+            toggledActive = false;
+            persistentSuspended = false;
+        }
+
+        boolean inGame = mc.currentScreen == null;
+        boolean keyDown = cfg.enableZoom && inGame && zoomKey != null && zoomKey.isKeyDown();
+        boolean risingEdge = keyDown && !prevZoomKeyDown;
+        prevZoomKeyDown = keyDown;
+
+        boolean zoomIntent;
+        if (!cfg.enableZoom || !inGame) {
+            zoomIntent = false;
+            if (!cfg.enableZoom) {
+                toggledActive = false;
+                persistentSuspended = false;
+            }
+        } else {
+            zoomIntent = switch (mode) {
+                case HOLD -> keyDown;
+                case TOGGLE -> {
+                    if (risingEdge) {
+                        toggledActive = !toggledActive;
+                    }
+                    yield toggledActive;
+                }
+                case PERSISTENT -> {
+                    if (risingEdge) {
+                        persistentSuspended = !persistentSuspended;
+                    }
+                    yield !persistentSuspended;
+                }
+            };
+        }
+
+        if (zoomIntent && !wasZoomActive) {
+            if (!cfg.zoomRememberScroll || !hasRememberedScroll) {
+                activeScrollDivisor = ZoomMath.clampDivisor(cfg.zoomDivisor);
+            }
+            smoothedTargetDivisor = activeScrollDivisor;
+            hasRememberedScroll = true;
+            if (!settingsCaptured) {
+                savedSmoothCamera = mc.gameSettings.smoothCamera;
+                savedMouseSensitivity = mc.gameSettings.mouseSensitivity;
+                settingsCaptured = true;
+            }
+        } else if (!zoomIntent && wasZoomActive) {
+            keyInHoldSec = 0.0f;
+            keyOutHoldSec = 0.0f;
+        }
+        wasZoomActive = zoomIntent;
+
+        if (zoomIntent) {
+            handleAdjustmentKeybinds(cfg, dt);
+        }
+
+        smoothedTargetDivisor = ZoomMath.stepTargetDivisor(
+                smoothedTargetDivisor, activeScrollDivisor, cfg.zoomTransition, cfg.zoomTransitionSpeed, dt
+        );
+        progress = ZoomMath.stepProgress(progress, zoomIntent, cfg.zoomTransition, cfg.zoomTransitionSpeed, dt);
+        easedProgress = ZoomMath.evaluateEase(progress, cfg.zoomTransition);
+        currentDivisor = ZoomMath.interpolateDivisor(easedProgress, smoothedTargetDivisor);
+
+        if (zoomIntent || currentDivisor > 1.001f) {
+            applyCameraSettings(mc, cfg);
+        } else if (settingsCaptured) {
             restoreCameraSettings(mc);
         }
-        wasZoomHeld = held;
 
-        if (held) {
-            if (cfg.zoomCinematic) {
-                mc.gameSettings.smoothCamera = true;
-                if (savedMouseSensitivity >= 0.0f) {
-                    mc.gameSettings.mouseSensitivity = savedMouseSensitivity;
-                }
-            } else {
-                if (hasSavedSmoothCamera) {
-                    mc.gameSettings.smoothCamera = savedSmoothCamera;
-                }
-                if (savedMouseSensitivity >= 0.0f) {
-                    float scale = 1.0f / Math.max(1.0f, currentDivisor * 0.65f);
-                    mc.gameSettings.mouseSensitivity = Math.min(savedMouseSensitivity, Math.max(0.01f, savedMouseSensitivity * scale));
-                }
+        if (currentDivisor > 1.001f) {
+            event.setFOV(ZoomMath.computeZoomFov(event.getFOV(), currentDivisor));
+        }
+    }
+
+    private void handleAdjustmentKeybinds(EngineConfig cfg, float dt) {
+        boolean resetDown = zoomResetKey != null && zoomResetKey.isKeyDown();
+        if (resetDown && !prevResetKeyDown) {
+            activeScrollDivisor = ZoomMath.clampDivisor(cfg.zoomDivisor);
+        }
+        prevResetKeyDown = resetDown;
+
+        float safeDt = ZoomMath.clampDt(dt);
+        boolean inDown = zoomInKey != null && zoomInKey.isKeyDown();
+        if (inDown) {
+            if (keyInHoldSec == 0.0f) {
+                activeScrollDivisor = ZoomMath.applyScroll(activeScrollDivisor, 1, cfg.zoomScrollStep);
             }
+            keyInHoldSec += safeDt;
+            while (keyInHoldSec >= KEY_REPEAT_DELAY_SEC + KEY_REPEAT_INTERVAL_SEC) {
+                activeScrollDivisor = ZoomMath.applyScroll(activeScrollDivisor, 1, cfg.zoomScrollStep);
+                keyInHoldSec -= KEY_REPEAT_INTERVAL_SEC;
+            }
+        } else {
+            keyInHoldSec = 0.0f;
         }
 
-        float target = held ? activeScrollDivisor : 1.0f;
-        currentDivisor = stepDivisor(currentDivisor, target, cfg.zoomSmooth, dt);
-        if (currentDivisor > 1.001f && !com.aureum.engine.WorldRenderer.getInstance().isRenderingHand()) {
-            event.setFOV(Math.max(1.0f, event.getFOV() / currentDivisor));
+        boolean outDown = zoomOutKey != null && zoomOutKey.isKeyDown();
+        if (outDown) {
+            if (keyOutHoldSec == 0.0f) {
+                activeScrollDivisor = ZoomMath.applyScroll(activeScrollDivisor, -1, cfg.zoomScrollStep);
+            }
+            keyOutHoldSec += safeDt;
+            while (keyOutHoldSec >= KEY_REPEAT_DELAY_SEC + KEY_REPEAT_INTERVAL_SEC) {
+                activeScrollDivisor = ZoomMath.applyScroll(activeScrollDivisor, -1, cfg.zoomScrollStep);
+                keyOutHoldSec -= KEY_REPEAT_INTERVAL_SEC;
+            }
+        } else {
+            keyOutHoldSec = 0.0f;
+        }
+    }
+
+    private void applyCameraSettings(Minecraft mc, EngineConfig cfg) {
+        if (!settingsCaptured) {
+            return;
+        }
+        EngineConfig.ZoomCinematicMode cinematic = cfg.zoomCinematicMode != null
+                ? cfg.zoomCinematicMode
+                : EngineConfig.ZoomCinematicMode.OFF;
+        if (cinematic != EngineConfig.ZoomCinematicMode.OFF) {
+            mc.gameSettings.smoothCamera = true;
+        } else {
+            mc.gameSettings.smoothCamera = savedSmoothCamera;
+        }
+        if (savedMouseSensitivity >= 0.0f) {
+            mc.gameSettings.mouseSensitivity = ZoomMath.computeMouseSensitivity(
+                    savedMouseSensitivity,
+                    currentDivisor,
+                    cfg.zoomRelativeSensitivity,
+                    cinematic
+            );
         }
     }
 
     @SubscribeEvent
     public void onMouseInput(MouseEvent event) {
         EngineConfig cfg = AureumMod.getConfig();
-        if (!cfg.enableZoom || !cfg.zoomScroll || !wasZoomHeld) {
+        if (!cfg.enableZoom || !cfg.zoomScroll || !wasZoomActive) {
             return;
         }
         int wheel = event.getDwheel();
         if (wheel != 0) {
-            float factor = wheel > 0 ? 1.18f : (1.0f / 1.18f);
-            activeScrollDivisor = clampScrollDivisor(activeScrollDivisor * factor);
+            activeScrollDivisor = ZoomMath.applyScroll(activeScrollDivisor, wheel, cfg.zoomScrollStep);
+            event.setCanceled(true);
+            return;
+        }
+        if (event.getButton() == 2 && event.isButtonstate()) {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc != null && mc.player != null && mc.player.capabilities.isCreativeMode) {
+                return;
+            }
+            activeScrollDivisor = ZoomMath.clampDivisor(cfg.zoomDivisor);
             event.setCanceled(true);
         }
     }
 
     public void restoreOnShutdown(Minecraft mc) {
-        wasZoomHeld = false;
+        wasZoomActive = false;
+        toggledActive = false;
+        persistentSuspended = false;
+        progress = 0.0f;
+        easedProgress = 0.0f;
+        currentDivisor = 1.0f;
         restoreCameraSettings(mc);
     }
 
     private void restoreCameraSettings(Minecraft mc) {
-        if (mc == null || mc.gameSettings == null) {
+        if (!settingsCaptured || mc == null || mc.gameSettings == null) {
             return;
         }
-        if (hasSavedSmoothCamera) {
-            mc.gameSettings.smoothCamera = savedSmoothCamera;
-            hasSavedSmoothCamera = false;
-        }
+        mc.gameSettings.smoothCamera = savedSmoothCamera;
         if (savedMouseSensitivity >= 0.0f) {
             mc.gameSettings.mouseSensitivity = savedMouseSensitivity;
-            savedMouseSensitivity = -1.0f;
         }
+        settingsCaptured = false;
+        savedMouseSensitivity = -1.0f;
     }
 }

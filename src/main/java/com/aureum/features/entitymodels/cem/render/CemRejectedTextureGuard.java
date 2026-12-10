@@ -14,17 +14,28 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
 public final class CemRejectedTextureGuard {
+    public static final int MAX_FALLBACK_CACHE = 256;
     private static final ResourceLocation NO_FALLBACK = new ResourceLocation("aureum", "internal/no_fallback");
 
     private final Set<Class<? extends Entity>> rejectedClasses = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<Class<? extends Entity>> rejectedWoolClasses = Collections.newSetFromMap(new IdentityHashMap<>());
-    private final Map<ResourceLocation, ResourceLocation> fallbackCache = new HashMap<>();
+    private final LinkedHashMap<ResourceLocation, ResourceLocation> fallbackCache =
+            new LinkedHashMap<>(32, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<ResourceLocation, ResourceLocation> eldest) {
+                    if (size() <= MAX_FALLBACK_CACHE) {
+                        return false;
+                    }
+                    deleteFallbackTexture(eldest.getValue());
+                    return true;
+                }
+            };
 
     public void markRejected(Class<? extends Entity> entityClass) {
         markRejected(entityClass, "");
@@ -45,6 +56,10 @@ public final class CemRejectedTextureGuard {
         return entityClass != null && (rejectedClasses.contains(entityClass) || rejectedWoolClasses.contains(entityClass));
     }
 
+    public int getFallbackCacheSize() {
+        return fallbackCache.size();
+    }
+
     public ResourceLocation resolveSafeTexture(Entity entity, ResourceLocation baseTexture) {
         if (entity == null || baseTexture == null || (rejectedClasses.isEmpty() && rejectedWoolClasses.isEmpty())) {
             return baseTexture;
@@ -63,6 +78,17 @@ public final class CemRejectedTextureGuard {
         ResourceLocation built = buildVanillaFallback(entity, baseTexture);
         fallbackCache.put(baseTexture, built != null ? built : NO_FALLBACK);
         return built != null ? built : baseTexture;
+    }
+
+    private static void deleteFallbackTexture(ResourceLocation loc) {
+        if (loc == null || loc == NO_FALLBACK) {
+            return;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        TextureManager tm = mc != null ? mc.getTextureManager() : null;
+        if (tm != null) {
+            tm.deleteTexture(loc);
+        }
     }
 
     public void clear() {
