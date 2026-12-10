@@ -4,6 +4,7 @@ import net.minecraft.client.renderer.DestroyBlockProgress;
 import net.minecraft.client.renderer.RenderGlobal;
 import net.minecraft.client.renderer.ViewFrustum;
 import net.minecraft.client.renderer.chunk.ChunkRenderDispatcher;
+import net.minecraft.client.renderer.vertex.VertexBuffer;
 import net.minecraft.client.shader.Framebuffer;
 import net.minecraft.client.shader.ShaderGroup;
 import net.minecraft.tileentity.TileEntity;
@@ -46,4 +47,25 @@ public interface RenderGlobalAccessor {
 
     @Accessor("renderDistanceChunks")
     void setRenderDistanceChunks(int value);
+
+    @Accessor("skyVBO")
+    VertexBuffer getSkyVBO();
+
+    @Accessor("sky2VBO")
+    VertexBuffer getSky2VBO();
+
+    @Accessor("glSkyList")
+    int getGlSkyList();
+
+    @Accessor("glSkyList2")
+    int getGlSkyList2();
+
+    @Accessor("countEntitiesTotal")
+    void setCountEntitiesTotal(int value);
+
+    @Accessor("countEntitiesRendered")
+    void setCountEntitiesRendered(int value);
+
+    @Accessor("countEntitiesHidden")
+    void setCountEntitiesHidden(int value);
 }

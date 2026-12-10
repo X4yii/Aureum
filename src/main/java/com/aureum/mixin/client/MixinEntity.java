@@ -1,10 +1,10 @@
 package com.aureum.mixin.client;
 
 import com.aureum.engine.WorldRenderer;
-import com.aureum.features.dynamiclights.DynamicLightManager;
 import com.aureum.features.dynamiclights.DynamicLightSampler;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import net.minecraft.client.Minecraft;
 import net.minecraft.entity.Entity;
 import org.spongepowered.asm.mixin.Mixin;
 
@@ -34,10 +34,9 @@ public abstract class MixinEntity {
         double iy = self.lastTickPosY + (self.posY - self.lastTickPosY) * pt;
         double iz = self.lastTickPosZ + (self.posZ - self.lastTickPosZ) * pt;
         double yOff = DynamicLightSampler.computeEntitySampleYOffset(self);
-        int dynCoord = Math.max(
-                DynamicLightManager.getEntityLightLevel(self) << 4,
-                renderer.getDynamicLightLightmapCoordAt(ix, iy + yOff, iz)
-        );
+        Minecraft mc = Minecraft.getMinecraft();
+        boolean isSelfView = mc != null && (self == mc.getRenderViewEntity() || self == mc.player);
+        int dynCoord = renderer.getDynamicLightLightmapCoordAt(ix, iy + yOff, iz, isSelfView);
         if (dynCoord <= 0) {
             return combined;
         }

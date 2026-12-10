@@ -1,16 +1,20 @@
 package com.aureum.mixin.client;
 
+import com.aureum.AureumMod;
 import com.aureum.engine.WorldRenderer;
 import com.aureum.engine.pipeline.FastCloudRenderer;
+import com.aureum.engine.pipeline.SkyCapRenderer;
+import com.aureum.engine.pipeline.VanillaRendererBridge;
 import com.aureum.features.customsky.CustomSkyRenderer;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.RenderGlobal;
-import net.minecraft.client.renderer.ViewFrustum;
 import net.minecraft.client.renderer.chunk.ChunkRenderDispatcher;
 import net.minecraft.client.renderer.culling.ICamera;
+import net.minecraft.client.renderer.vertex.VertexBuffer;
 import net.minecraft.entity.Entity;
 import net.minecraft.util.BlockRenderLayer;
 import net.minecraft.util.math.BlockPos;
@@ -26,89 +30,73 @@ import java.util.Set;
 @Mixin(RenderGlobal.class)
 public abstract class MixinRenderGlobal {
     @Unique
-    private boolean aureum$inSetWorld = false;
+    private final VanillaRendererBridge aureum$vanillaBridge = new VanillaRendererBridge();
 
     @Unique
-    private void aureum$releaseVanillaRenderResources() {
-        if (WorldRenderer.getInstance().isActive()) {
-            RenderGlobalAccessor acc = (RenderGlobalAccessor) this;
-            ViewFrustum frustum = acc.getViewFrustum();
-            if (frustum != null) {
-                frustum.deleteGlResources();
-            }
-            ChunkRenderDispatcher dispatcher = acc.getRenderDispatcher();
-            if (dispatcher != null) {
-                dispatcher.stopWorkerThreads();
+    private boolean aureum$isPrimaryRenderGlobal() {
+        return VanillaRendererBridge.isPrimaryRenderGlobal(this);
+    }
+
+    @Unique
+    private double aureum$resolveCameraEyeY() {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null) {
+            return 64.0;
+        }
+        Entity view = mc.getRenderViewEntity();
+        if (view == null) {
+            view = mc.player;
+        }
+        if (view == null) {
+            return 64.0;
+        }
+        return view.getPositionEyes(mc.getRenderPartialTicks()).y;
+    }
+
+    @Unique
+    private float aureum$resolveFarPlaneDistance() {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc != null && mc.entityRenderer != null) {
+            float far = ((EntityRendererAccessor) mc.entityRenderer).getFarPlaneDistance();
+            if (Float.isFinite(far) && far > 0.0f) {
+                return far;
             }
         }
+        if (mc != null && mc.gameSettings != null) {
+            return Math.max(16.0f, mc.gameSettings.renderDistanceChunks * 16.0f);
+        }
+        return 128.0f;
     }
 
     @WrapMethod(method = "setWorldAndLoadRenderers")
     private void aureum$wrapWorldChanged(WorldClient worldClientIn, Operation<Void> original) {
-        aureum$inSetWorld = true;
-        try {
+        if (!aureum$isPrimaryRenderGlobal()) {
             original.call(worldClientIn);
-        } finally {
-            aureum$inSetWorld = false;
+            return;
         }
-        WorldRenderer.getInstance().onWorldChanged(worldClientIn);
-        aureum$releaseVanillaRenderResources();
+        aureum$vanillaBridge.wrapSetWorldAndLoadRenderers(
+                worldClientIn,
+                (RenderGlobalAccessor) this,
+                () -> original.call(worldClientIn)
+        );
     }
 
     @Inject(method = "loadRenderers", at = @At("HEAD"), cancellable = true)
     private void aureum$beforeLoadRenderers(CallbackInfo ci) {
-        WorldRenderer renderer = WorldRenderer.getInstance();
-        if (renderer.isReloadingResources()) {
-            ci.cancel();
+        if (!aureum$isPrimaryRenderGlobal()) {
             return;
         }
-        if (aureum$inSetWorld) {
-            RenderGlobalAccessor acc = (RenderGlobalAccessor) this;
-            if (acc.getRenderDispatcher() == null) {
-                ChunkRenderDispatcher dummy = new ChunkRenderDispatcher();
-                dummy.stopWorkerThreads();
-                acc.setRenderDispatcher(dummy);
-            }
+        if (aureum$vanillaBridge.beforeLoadRenderers((RenderGlobalAccessor) this)) {
             ci.cancel();
-            return;
-        }
-        if (renderer.isActive()) {
-            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
-            if (mc != null && mc.gameSettings != null) {
-                ((RenderGlobalAccessor) this).setRenderDistanceChunks(mc.gameSettings.renderDistanceChunks);
-                net.minecraft.init.Blocks.LEAVES.setGraphicsLevel(mc.gameSettings.fancyGraphics);
-                net.minecraft.init.Blocks.LEAVES2.setGraphicsLevel(mc.gameSettings.fancyGraphics);
-            }
-            renderer.onReloadRenderers();
-            if (renderer.isActive()) {
-                aureum$releaseVanillaRenderResources();
-                ci.cancel();
-            } else {
-                RenderGlobalAccessor acc = (RenderGlobalAccessor) this;
-                ChunkRenderDispatcher dispatcher = acc.getRenderDispatcher();
-                if (dispatcher != null) {
-                    dispatcher.stopWorkerThreads();
-                    acc.setRenderDispatcher(null);
-                }
-            }
-        } else if (renderer.isCircuitBreakerTripped()) {
-            RenderGlobalAccessor acc = (RenderGlobalAccessor) this;
-            ChunkRenderDispatcher dispatcher = acc.getRenderDispatcher();
-            if (dispatcher != null) {
-                dispatcher.stopWorkerThreads();
-                acc.setRenderDispatcher(null);
-            }
         }
     }
 
     @Inject(method = "loadRenderers", at = @At("TAIL"))
     private void aureum$onLoadRenderers(CallbackInfo ci) {
-        if (!aureum$inSetWorld
-                && !WorldRenderer.getInstance().isReloadingResources()
-                && !WorldRenderer.getInstance().isCircuitBreakerTripped()) {
-            WorldRenderer.getInstance().onReloadRenderers();
-            aureum$releaseVanillaRenderResources();
+        if (!aureum$isPrimaryRenderGlobal()) {
+            return;
         }
+        aureum$vanillaBridge.afterLoadRenderers((RenderGlobalAccessor) this);
     }
 
     @Inject(method = "setupTerrain", at = @At("HEAD"), cancellable = true)
@@ -120,7 +108,11 @@ public abstract class MixinRenderGlobal {
             boolean playerSpectator,
             CallbackInfo ci
     ) {
+        if (!aureum$isPrimaryRenderGlobal()) {
+            return;
+        }
         WorldRenderer renderer = WorldRenderer.getInstance();
+        renderer.processPendingFallbackReload();
         if (renderer.isReloadingResources()) {
             ci.cancel();
             return;
@@ -138,12 +130,16 @@ public abstract class MixinRenderGlobal {
                 ci.cancel();
             } catch (Throwable t) {
                 renderer.handleRenderFailure("setupTerrain", t);
+                ci.cancel();
             }
         }
     }
 
     @Inject(method = "updateChunks", at = @At("HEAD"), cancellable = true)
     private void aureum$onUpdateChunks(long finishTimeNano, CallbackInfo ci) {
+        if (!aureum$isPrimaryRenderGlobal()) {
+            return;
+        }
         WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isHandlingRenderers()) {
             ci.cancel();
@@ -158,6 +154,9 @@ public abstract class MixinRenderGlobal {
             Entity entityIn,
             CallbackInfoReturnable<Integer> cir
     ) {
+        if (!aureum$isPrimaryRenderGlobal()) {
+            return;
+        }
         WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isReloadingResources()) {
             cir.setReturnValue(0);
@@ -170,6 +169,7 @@ public abstract class MixinRenderGlobal {
                 cir.setReturnValue(renderer.getVisibleSectionCount());
             } catch (Throwable t) {
                 renderer.handleRenderFailure("renderBlockLayer", t);
+                cir.setReturnValue(0);
             } finally {
                 net.minecraftforge.client.ForgeHooksClient.setRenderLayer(null);
             }
@@ -183,6 +183,9 @@ public abstract class MixinRenderGlobal {
             float partialTicks,
             CallbackInfo ci
     ) {
+        if (!aureum$isPrimaryRenderGlobal()) {
+            return;
+        }
         WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isReloadingResources()) {
             ci.cancel();
@@ -196,9 +199,13 @@ public abstract class MixinRenderGlobal {
                         acc.getSetTileEntities(), acc.getDamagedBlocks(), acc.invokeIsRenderEntityOutlines(),
                         acc.getEntityOutlineFramebuffer(), acc.getEntityOutlineShader()
                 );
+                acc.setCountEntitiesTotal(renderer.getLastEntitiesTotal());
+                acc.setCountEntitiesRendered(renderer.getLastEntitiesRendered());
+                acc.setCountEntitiesHidden(renderer.getLastEntitiesHidden());
                 ci.cancel();
             } catch (Throwable t) {
                 renderer.handleRenderFailure("renderEntities", t);
+                ci.cancel();
             }
         }
     }
@@ -212,10 +219,86 @@ public abstract class MixinRenderGlobal {
             double z,
             CallbackInfo ci
     ) {
+        if (!aureum$isPrimaryRenderGlobal()) {
+            return;
+        }
         if (WorldRenderer.getInstance().isActive()
                 && FastCloudRenderer.getInstance().render(partialTicks, x, y, z)) {
             ci.cancel();
         }
+    }
+
+    @WrapOperation(
+            method = "renderSky(FI)V",
+            require = 0,
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/renderer/vertex/VertexBuffer;drawArrays(I)V"
+            )
+    )
+    private void aureum$wrapSkyVboDraw(VertexBuffer instance, int mode, Operation<Void> original) {
+        boolean fixEnabled = AureumMod.getConfig().enableSkyHorizonFix;
+        if (!fixEnabled) {
+            original.call(instance, mode);
+            return;
+        }
+        RenderGlobalAccessor acc = (RenderGlobalAccessor) this;
+        if (instance != null && instance == acc.getSky2VBO()
+                && SkyCapRenderer.shouldSuppressVoidHemisphere(aureum$resolveCameraEyeY(), fixEnabled)) {
+            return;
+        }
+        if (instance != null && instance == acc.getSkyVBO()
+                && SkyCapRenderer.getInstance().renderUpperCap(aureum$resolveFarPlaneDistance())) {
+            return;
+        }
+        original.call(instance, mode);
+    }
+
+    @WrapOperation(
+            method = "renderSky(FI)V",
+            require = 0,
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/renderer/GlStateManager;callList(I)V"
+            )
+    )
+    private void aureum$wrapSkyDisplayList(int list, Operation<Void> original) {
+        boolean fixEnabled = AureumMod.getConfig().enableSkyHorizonFix;
+        if (!fixEnabled) {
+            original.call(list);
+            return;
+        }
+        RenderGlobalAccessor acc = (RenderGlobalAccessor) this;
+        if (list >= 0 && list == acc.getGlSkyList2()
+                && SkyCapRenderer.shouldSuppressVoidHemisphere(aureum$resolveCameraEyeY(), fixEnabled)) {
+            return;
+        }
+        if (list >= 0 && list == acc.getGlSkyList()
+                && SkyCapRenderer.getInstance().renderUpperCap(aureum$resolveFarPlaneDistance())) {
+            return;
+        }
+        original.call(list);
+    }
+
+    @WrapOperation(
+            method = "renderSky(FI)V",
+            require = 0,
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/multiplayer/WorldClient;getHorizon()D"
+            )
+    )
+    private double aureum$wrapSkyHorizon(WorldClient world, Operation<Double> original) {
+        double horizon = original.call(world);
+        if (world != null && world.provider != null) {
+            return SkyCapRenderer.resolveAdjustedHorizon(
+                    horizon,
+                    world.provider.getDimension(),
+                    world.provider.isSurfaceWorld(),
+                    AureumMod.getConfig().enableSkyHorizonFix
+            );
+        }
+        return horizon;
     }
 
     @Inject(
@@ -228,7 +311,7 @@ public abstract class MixinRenderGlobal {
             require = 0
     )
     private void aureum$renderCustomSkyOverworld(float partialTicks, int pass, CallbackInfo ci) {
-        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+        Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && mc.world != null) {
             CustomSkyRenderer.getInstance().render(mc.world, partialTicks);
         }
@@ -236,7 +319,7 @@ public abstract class MixinRenderGlobal {
 
     @Inject(method = "renderSkyEnd", at = @At("RETURN"), require = 0)
     private void aureum$renderCustomSkyEnd(CallbackInfo ci) {
-        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+        Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && mc.world != null) {
             CustomSkyRenderer.getInstance().render(mc.world, mc.getRenderPartialTicks());
         }
@@ -244,6 +327,9 @@ public abstract class MixinRenderGlobal {
 
     @Inject(method = "notifyLightSet", at = @At("TAIL"))
     private void aureum$onNotifyLightSet(BlockPos pos, CallbackInfo ci) {
+        if (!aureum$isPrimaryRenderGlobal()) {
+            return;
+        }
         WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isActive() && pos != null) {
             renderer.markLightUpdate(pos.getX(), pos.getY(), pos.getZ());
@@ -256,6 +342,9 @@ public abstract class MixinRenderGlobal {
 
     @Inject(method = "getDebugInfoRenders", at = @At("HEAD"), cancellable = true)
     private void aureum$onGetDebugInfoRenders(CallbackInfoReturnable<String> cir) {
+        if (!aureum$isPrimaryRenderGlobal()) {
+            return;
+        }
         WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isHandlingRenderers()) {
             var stats = renderer.getBackendStats();
@@ -266,6 +355,9 @@ public abstract class MixinRenderGlobal {
 
     @Inject(method = "stopChunkUpdates", at = @At("HEAD"), cancellable = true)
     private void aureum$onStopChunkUpdates(CallbackInfo ci) {
+        if (!aureum$isPrimaryRenderGlobal()) {
+            return;
+        }
         if (WorldRenderer.getInstance().isHandlingRenderers()) {
             ci.cancel();
         }
@@ -273,6 +365,9 @@ public abstract class MixinRenderGlobal {
 
     @Inject(method = "hasNoChunkUpdates", at = @At("HEAD"), cancellable = true)
     private void aureum$onHasNoChunkUpdates(CallbackInfoReturnable<Boolean> cir) {
+        if (!aureum$isPrimaryRenderGlobal()) {
+            return;
+        }
         WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isHandlingRenderers()) {
             cir.setReturnValue(renderer.hasNoChunkUpdates());
@@ -301,6 +396,9 @@ public abstract class MixinRenderGlobal {
             boolean updateImmediately,
             CallbackInfo ci
     ) {
+        if (!aureum$isPrimaryRenderGlobal()) {
+            return;
+        }
         WorldRenderer renderer = WorldRenderer.getInstance();
         if (renderer.isHandlingRenderers()) {
             if (renderer.isActive()) {

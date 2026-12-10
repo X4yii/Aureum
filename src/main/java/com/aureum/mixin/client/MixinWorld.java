@@ -1,6 +1,7 @@
 package com.aureum.mixin.client;
 
 import com.aureum.AureumMod;
+import com.aureum.config.EngineConfig;
 import com.aureum.core.FastEntityUnload;
 import com.aureum.engine.WorldRenderer;
 import com.aureum.features.colormaps.CustomColormapManager;
@@ -21,7 +22,7 @@ import java.util.List;
 
 @Mixin(World.class)
 public abstract class MixinWorld {
-    @Inject(method = "getCombinedLight", at = @At("RETURN"), cancellable = true, require = 0)
+    @Inject(method = "getCombinedLight", at = @At("RETURN"), cancellable = true, require = 1)
     private void aureum$applyDynamicLightToEntities(BlockPos pos, int lightValue, CallbackInfoReturnable<Integer> cir) {
         if (!WorldRenderer.hasActiveEntityDynamicLights()) {
             return;
@@ -43,14 +44,18 @@ public abstract class MixinWorld {
             return;
         }
         int combined = cir.getReturnValueI();
-        int blockCoord = combined & 0xFFFF;
-        if (dynCoord > blockCoord) {
-            cir.setReturnValue((combined & 0xFFFF0000) | dynCoord);
+        int updated = com.aureum.features.dynamiclights.DynamicLightSampler.combineLightmapCoord(combined, dynCoord);
+        if (updated != combined) {
+            cir.setReturnValue(updated);
         }
     }
 
     @Inject(method = "getSkyColorBody", at = @At("RETURN"), cancellable = true, remap = false, require = 0)
     private void aureum$applyCustomSkyColormap(Entity entityIn, float partialTicks, CallbackInfoReturnable<Vec3d> cir) {
+        EngineConfig cfg = AureumMod.getConfig();
+        if (cfg == null || !cfg.enableCustomColormaps || !CustomColormapManager.getInstance().hasSkyColormaps()) {
+            return;
+        }
         World self = (World) (Object) this;
         if (!self.isRemote || entityIn == null) {
             return;
@@ -101,7 +106,7 @@ public abstract class MixinWorld {
     @WrapOperation(
             method = "updateEntities",
             at = @At(value = "INVOKE", target = "Ljava/util/List;removeAll(Ljava/util/Collection;)Z"),
-            require = 0
+            require = 1
     )
     private boolean aureum$fastRemoveUnloadedEntities(List<Object> list, Collection<?> toRemove, Operation<Boolean> original) {
         World self = (World) (Object) this;

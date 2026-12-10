@@ -11,4 +11,7 @@ public interface RenderAccessor {
 
     @Accessor("shadowSize")
     void aureum$setShadowSize(float shadowSize);
+
+    @Accessor("renderOutlines")
+    boolean aureum$isRenderOutlines();
 }

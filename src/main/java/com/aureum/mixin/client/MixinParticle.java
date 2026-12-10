@@ -1,6 +1,5 @@
 package com.aureum.mixin.client;
 
-import com.aureum.AureumMod;
 import com.aureum.engine.WorldRenderer;
 import com.aureum.engine.pipeline.particle.FastParticleRenderer;
 import com.aureum.engine.pipeline.particle.ParticleAccessor;
@@ -23,7 +22,7 @@ public abstract class MixinParticle {
     @Unique
     private int aureum$cachedStaticLight = 0;
 
-    @WrapMethod(method = "getBrightnessForRender", require = 0)
+    @WrapMethod(method = "getBrightnessForRender", require = 1)
     private int aureum$wrapBrightnessForRender(float partialTick, Operation<Integer> original) {
         WorldRenderer renderer = WorldRenderer.getInstance();
         if (!renderer.isActive()) {
@@ -70,9 +69,10 @@ public abstract class MixinParticle {
 
     @Unique
     private static boolean isGpuInstancedParticle(Object self) {
-        return AureumMod.getConfig().enableFastParticles
+        return self instanceof Particle p
+                && p.getFXLayer() != 3
                 && FastParticleRenderer.isStandardParticleClass(self.getClass())
-                && FastParticleRenderer.getInstance().isAcceptingParticles();
+                && FastParticleRenderer.getInstance().isGpuInstancingActive();
     }
 
     @Unique
@@ -82,13 +82,6 @@ public abstract class MixinParticle {
             return baseLight;
         }
         int dynCoord = renderer.getDynamicLightLightmapCoordAt(px, py, pz);
-        if (dynCoord <= 0) {
-            return baseLight;
-        }
-        int blockCoord = baseLight & 0xFFFF;
-        if (dynCoord > blockCoord) {
-            return (baseLight & 0xFFFF0000) | dynCoord;
-        }
-        return baseLight;
+        return com.aureum.features.dynamiclights.DynamicLightSampler.combineLightmapCoord(baseLight, dynCoord);
     }
 }

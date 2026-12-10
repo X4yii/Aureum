@@ -1,9 +1,9 @@
 package com.aureum.mixin.client;
 
 import com.aureum.AureumMod;
-import com.aureum.compat.AlfheimCompat;
 import com.aureum.debug.ChunkLoadMetrics;
 import com.aureum.engine.WorldRenderer;
+import com.aureum.engine.lighting.LightingEngineRegistry;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
@@ -47,7 +47,7 @@ public abstract class MixinNetHandlerPlayClient {
                 && packetIn.isFullChunk()
                 && WorldRenderer.getInstance().isActive()
                 && AureumMod.getConfig().skipClientRelightNonSurface
-                && !AlfheimCompat.isAlfheimPresent()
+                && !LightingEngineRegistry.active().handlesClientRelight()
                 && chunk != null
                 && chunk.getWorld() != null
                 && chunk.getWorld().provider != null

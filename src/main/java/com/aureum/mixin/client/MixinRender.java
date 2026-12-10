@@ -24,7 +24,7 @@ public abstract class MixinRender<T extends Entity> {
     @Unique
     private boolean aureum$isMainTexture;
 
-    @WrapMethod(method = "bindEntityTexture", require = 0)
+    @WrapMethod(method = "bindEntityTexture", require = 1)
     private boolean aureum$wrapBindEntityTexture(T entity, Operation<Boolean> original) {
         EngineConfig cfg = AureumMod.getConfig();
         boolean cemActive = cfg.enableCem && CemRegistry.getInstance().hasActiveDefinitions();
@@ -45,7 +45,7 @@ public abstract class MixinRender<T extends Entity> {
         }
     }
 
-    @WrapMethod(method = "doRender", require = 0)
+    @WrapMethod(method = "doRender", require = 1)
     private void aureum$wrapDoRender(
             T entity, double x, double y, double z, float entityYaw, float partialTicks, Operation<Void> original
     ) {
@@ -69,7 +69,7 @@ public abstract class MixinRender<T extends Entity> {
         }
     }
 
-    @ModifyVariable(method = "bindTexture", at = @At("HEAD"), argsOnly = true, require = 0)
+    @ModifyVariable(method = "bindTexture", at = @At("HEAD"), argsOnly = true, require = 1)
     private ResourceLocation aureum$resolveEntityTexture(ResourceLocation location) {
         if (location == null) {
             return null;
@@ -82,7 +82,7 @@ public abstract class MixinRender<T extends Entity> {
             return location;
         }
         Entity entity = this.aureum$boundEntity;
-        if (entity == null && cemActive) {
+        if (entity == null) {
             entity = CemRenderContext.getCurrent().getActiveEntity();
         }
         ResourceLocation resolved = location;

@@ -8,12 +8,21 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 public final class IncompatibleModRegistry {
+    @FunctionalInterface
+    public interface ModConflictDetector {
+        String detect(IncompatibleEntry entry, Path configDir, boolean earlyMixinPhase);
+    }
+
     public enum CompatibilityCategory {
         INCOMPATIBLE,
         REPLACED
@@ -40,6 +49,13 @@ public final class IncompatibleModRegistry {
             return category == CompatibilityCategory.REPLACED;
         }
     }
+
+    private static final Set<String> KIRINO_ALLOWED_SECTIONS = Set.of(
+            "general",
+            "needsrestart",
+            "kirino",
+            "kirinoengine"
+    );
 
     private static final List<IncompatibleEntry> KNOWN_ENTRIES = List.of(
             new IncompatibleEntry(
@@ -147,9 +163,9 @@ public final class IncompatibleModRegistry {
                     List.of("dynamicfps", "backgroundfps", "unfocusedcpu"),
                     "FPS Reducer / Dynamic FPS",
                     CompatibilityCategory.REPLACED,
-                    "Aureum Dynamic FPS",
-                    "Throttles background framerate; Aureum includes native unfocused/minimized FPS limiting.",
-                    "Remove this mod and configure Dynamic FPS in Aureum Video Settings."
+                    "Aureum FPS Reducer",
+                    "Throttles background/idle framerate and audio; Aureum includes native unfocused, minimized, and idle FPS reduction.",
+                    "Remove this mod and configure FPS Reducer in Aureum Video Settings."
             ),
             new IncompatibleEntry(
                     "fpsdisplay",
@@ -296,43 +312,121 @@ public final class IncompatibleModRegistry {
         if (content == null || content.isBlank()) {
             return false;
         }
+        Deque<String> sectionStack = new ArrayDeque<>();
+        Boolean resolved = null;
         String[] lines = content.split("\\R");
         for (String rawLine : lines) {
             String line = rawLine.trim();
             if (line.isEmpty() || line.startsWith("#")) {
                 continue;
             }
-            int eq = line.indexOf('=');
-            if (eq <= 0 || eq >= line.length() - 1) {
-                continue;
+            StringBuilder segment = new StringBuilder();
+            boolean inQuotes = false;
+            for (int i = 0; i < line.length(); i++) {
+                char c = line.charAt(i);
+                if (c == '"') {
+                    inQuotes = !inQuotes;
+                    segment.append(c);
+                } else if (!inQuotes && c == '{') {
+                    String sectionName = normalizeSectionName(segment.toString());
+                    sectionStack.push(sectionName);
+                    segment.setLength(0);
+                } else if (!inQuotes && c == '}') {
+                    Boolean match = parseKirinoEnableEntry(segment.toString(), sectionStack);
+                    if (match != null) {
+                        resolved = match;
+                    }
+                    segment.setLength(0);
+                    if (!sectionStack.isEmpty()) {
+                        sectionStack.pop();
+                    }
+                } else {
+                    segment.append(c);
+                }
             }
-            String key = line.substring(0, eq).trim();
-            if ("B:enable".equalsIgnoreCase(key) || "enable".equalsIgnoreCase(key)) {
-                String val = line.substring(eq + 1).trim().toLowerCase(Locale.ROOT);
-                return "true".equals(val);
+            Boolean match = parseKirinoEnableEntry(segment.toString(), sectionStack);
+            if (match != null) {
+                resolved = match;
             }
         }
-        return false;
+        return Boolean.TRUE.equals(resolved);
+    }
+
+    private static String normalizeSectionName(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        StringBuilder normalized = new StringBuilder(trimmed.length());
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c == '"' || c == '\'' || c == '_' || c == '-' || Character.isWhitespace(c)) {
+                continue;
+            }
+            normalized.append(Character.toLowerCase(c));
+        }
+        return normalized.toString();
+    }
+
+    private static boolean isAllowedKirinoSectionPath(Deque<String> sectionStack) {
+        for (String section : sectionStack) {
+            if (!KIRINO_ALLOWED_SECTIONS.contains(section)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Boolean parseKirinoEnableEntry(String statement, Deque<String> sectionStack) {
+        if (statement == null || statement.isBlank() || !isAllowedKirinoSectionPath(sectionStack)) {
+            return null;
+        }
+        String trimmed = statement.trim();
+        if (trimmed.startsWith("#")) {
+            return null;
+        }
+        int eq = trimmed.indexOf('=');
+        if (eq <= 0 || eq >= trimmed.length() - 1) {
+            return null;
+        }
+        String key = trimmed.substring(0, eq).trim();
+        if (!"B:enable".equalsIgnoreCase(key) && !"enable".equalsIgnoreCase(key)) {
+            return null;
+        }
+        String val = trimmed.substring(eq + 1).trim().toLowerCase(Locale.ROOT);
+        if ("true".equals(val)) {
+            return Boolean.TRUE;
+        }
+        if ("false".equals(val)) {
+            return Boolean.FALSE;
+        }
+        return null;
+    }
+
+    private static final Map<String, ModConflictDetector> SPECIALIZED_DETECTORS = Map.of(
+            "kirino", (entry, configDir, early) -> isKirinoActive(configDir, early) ? "kirino" : null,
+            "optifine", classFallbackDetector("optifine.OptiFineTweaker", "optifine.OptiFineForgeTweaker"),
+            "betterfps", classFallbackDetector("guichaguri.betterfps.tweaker.BetterFpsTweaker")
+    );
+
+    private static ModConflictDetector classFallbackDetector(String... classNames) {
+        return (entry, configDir, early) -> {
+            if (isModIdPresent(entry.modId(), early)) {
+                return entry.modId();
+            }
+            for (String cls : classNames) {
+                if (isClassResourcePresent(cls)) {
+                    return entry.modId();
+                }
+            }
+            return null;
+        };
     }
 
     private static String detectEntry(IncompatibleEntry entry, Path configDir, boolean earlyMixinPhase) {
-        if ("kirino".equals(entry.modId())) {
-            return isKirinoActive(configDir, earlyMixinPhase) ? "kirino" : null;
-        }
-        if ("optifine".equals(entry.modId())) {
-            if (isModIdPresent("optifine", earlyMixinPhase)
-                    || isClassResourcePresent("optifine.OptiFineTweaker")
-                    || isClassResourcePresent("optifine.OptiFineForgeTweaker")) {
-                return "optifine";
-            }
-            return null;
-        }
-        if ("betterfps".equals(entry.modId())) {
-            if (isModIdPresent("betterfps", earlyMixinPhase)
-                    || isClassResourcePresent("guichaguri.betterfps.tweaker.BetterFpsTweaker")) {
-                return "betterfps";
-            }
-            return null;
+        ModConflictDetector specialized = SPECIALIZED_DETECTORS.get(entry.modId());
+        if (specialized != null) {
+            return specialized.detect(entry, configDir, earlyMixinPhase);
         }
         if (isModIdPresent(entry.modId(), earlyMixinPhase)) {
             return entry.modId();
@@ -427,10 +521,23 @@ public final class IncompatibleModRegistry {
     }
 
     private static boolean isClassResourcePresent(String className) {
-        ClassLoader cl = IncompatibleModRegistry.class.getClassLoader();
-        if (cl == null) {
-            return false;
+        String resourcePath = className.replace('.', '/') + ".class";
+        ClassLoader ownLoader = IncompatibleModRegistry.class.getClassLoader();
+        if (ownLoader != null && ownLoader.getResource(resourcePath) != null) {
+            return true;
         }
-        return cl.getResource(className.replace('.', '/') + ".class") != null;
+        ClassLoader contextLoader = Thread.currentThread().getContextClassLoader();
+        if (contextLoader != null && contextLoader != ownLoader && contextLoader.getResource(resourcePath) != null) {
+            return true;
+        }
+        try {
+            ClassLoader launchLoader = net.minecraft.launchwrapper.Launch.classLoader;
+            if (launchLoader != null && launchLoader != ownLoader && launchLoader != contextLoader
+                    && launchLoader.getResource(resourcePath) != null) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 }
