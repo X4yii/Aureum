@@ -5,13 +5,13 @@ public final class HardwareAutoConfigurator {
     public static final int VRAM_BALANCED_MB = 1536;
     public static final int VRAM_GENEROUS_MB = 3072;
 
-    public static final long UPLOAD_BUDGET_CONSERVATIVE_NS = 2_000_000L;
-    public static final long UPLOAD_BUDGET_BALANCED_NS = 3_000_000L;
-    public static final long UPLOAD_BUDGET_GENEROUS_NS = 4_500_000L;
+    public static final long UPLOAD_BUDGET_CONSERVATIVE_NS = 1_200_000L;
+    public static final long UPLOAD_BUDGET_BALANCED_NS = 1_700_000L;
+    public static final long UPLOAD_BUDGET_GENEROUS_NS = 2_200_000L;
 
-    public static final long CAPTURE_BUDGET_CONSERVATIVE_NS = 2_500_000L;
-    public static final long CAPTURE_BUDGET_BALANCED_NS = 4_000_000L;
-    public static final long CAPTURE_BUDGET_GENEROUS_NS = 5_500_000L;
+    public static final long CAPTURE_BUDGET_CONSERVATIVE_NS = 900_000L;
+    public static final long CAPTURE_BUDGET_BALANCED_NS = 1_300_000L;
+    public static final long CAPTURE_BUDGET_GENEROUS_NS = 1_800_000L;
 
     public record RuntimeSettings(
             int meshingThreads,
@@ -31,6 +31,7 @@ public final class HardwareAutoConfigurator {
         }
         config.meshingThreads = computeRecommendedThreads(hw);
         config.vramPreset = computeRecommendedVramPreset(hw);
+        config.terrainCullingMode = EngineConfig.TerrainCullingMode.AUTO;
         config.enableCaveCulling = true;
         config.enableCircularRenderDistance = true;
         config.enableFogCulling = true;
@@ -64,9 +65,23 @@ public final class HardwareAutoConfigurator {
                 : config.vramPreset;
         int vramBudgetMb = resolveVramBudgetMb(effectivePreset, hw);
         int dynamicLights = Math.max(EngineConfig.MIN_DYNAMIC_LIGHTS, Math.min(EngineConfig.MAX_DYNAMIC_LIGHTS, config.maxDynamicLights));
-        long uploadBudgetNs = resolveUploadBudgetNs(effectivePreset);
-        long captureBudgetNs = resolveCaptureBudgetNs(effectivePreset);
+        long uploadBudgetNs = config.uploadBudgetMs > 0.0f
+                ? Math.round(config.uploadBudgetMs * 1_000_000.0)
+                : resolveUploadBudgetNs(effectivePreset);
+        long captureBudgetNs = config.captureBudgetMs > 0.0f
+                ? Math.round(config.captureBudgetMs * 1_000_000.0)
+                : resolveCaptureBudgetNs(effectivePreset);
         return new RuntimeSettings(threads, vramBudgetMb, dynamicLights, uploadBudgetNs, captureBudgetNs);
+    }
+
+    public static long resolveOffHeapRetainedBytes(int vramBudgetMb) {
+        if (vramBudgetMb <= VRAM_CONSERVATIVE_MB) {
+            return com.aureum.core.memory.OffHeapArenaManager.CONSERVATIVE_MAX_RETAINED_BYTES;
+        }
+        if (vramBudgetMb <= VRAM_BALANCED_MB) {
+            return com.aureum.core.memory.OffHeapArenaManager.BALANCED_MAX_RETAINED_BYTES;
+        }
+        return com.aureum.core.memory.OffHeapArenaManager.GENEROUS_MAX_RETAINED_BYTES;
     }
 
     public static long resolveUploadBudgetNs(EngineConfig.VramPreset preset) {
@@ -92,14 +107,15 @@ public final class HardwareAutoConfigurator {
     }
 
     public static int computeRecommendedThreads(HardwareDetector.HardwareReport hw) {
-        int cores = hw != null ? Math.max(2, hw.logicalCores()) : Math.max(2, Runtime.getRuntime().availableProcessors());
-        if (cores <= 4) {
+        int logical = hw != null ? Math.max(2, hw.logicalCores()) : Math.max(2, Runtime.getRuntime().availableProcessors());
+        int physical = hw != null && hw.cpu() != null ? Math.max(1, hw.cpu().physicalCores()) : Math.max(1, logical / 2);
+        if (logical <= 4 || physical <= 2) {
             return 2;
         }
-        if (cores <= 8) {
+        if (logical <= 8 || physical <= 4) {
             return 3;
         }
-        return Math.min(8, Math.max(4, cores / 2));
+        return Math.min(6, Math.max(4, Math.min(physical, logical / 2)));
     }
 
     public static EngineConfig.VramPreset computeRecommendedVramPreset(HardwareDetector.HardwareReport hw) {

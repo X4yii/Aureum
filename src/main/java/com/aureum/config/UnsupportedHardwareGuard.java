@@ -1,11 +1,11 @@
 package com.aureum.config;
 
 import com.aureum.AureumMod;
+import com.aureum.config.hardware.HardwareRequirementsEvaluator;
 import net.minecraft.crash.CrashReport;
 import net.minecraft.crash.CrashReportCategory;
 import net.minecraft.util.ReportedException;
 
-import java.util.ArrayList;
 import java.util.List;
 
 public final class UnsupportedHardwareGuard {
@@ -13,24 +13,7 @@ public final class UnsupportedHardwareGuard {
     }
 
     public static List<String> findMissingRequirements(HardwareDetector.HardwareReport hw) {
-        List<String> missing = new ArrayList<>(4);
-        if (hw == null) {
-            missing.add("OpenGL hardware report unavailable");
-            return missing;
-        }
-        if (hw.glMajor() < 4 || (hw.glMajor() == 4 && hw.glMinor() < 3)) {
-            missing.add("OpenGL 4.3+ required (detected OpenGL " + hw.glMajor() + "." + hw.glMinor() + ")");
-        }
-        if (!hw.compatibilityProfile()) {
-            missing.add("OpenGL Compatibility Profile required (Core Profile is not supported)");
-        }
-        if (!hw.supportsMultiDrawIndirect()) {
-            missing.add("GL_ARB_multi_draw_indirect (OpenGL 4.3 Multi-Draw Indirect) required");
-        }
-        if (!hw.supportsShaderStorageBuffer()) {
-            missing.add("GL_ARB_shader_storage_buffer_object (OpenGL 4.3 SSBO) required");
-        }
-        return missing;
+        return HardwareRequirementsEvaluator.findFailedRequirements(hw);
     }
 
     public static String buildDiagnosticMessage(HardwareDetector.HardwareReport hw, List<String> missing) {

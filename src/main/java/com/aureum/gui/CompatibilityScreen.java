@@ -10,10 +10,10 @@ import com.x4yi.x4ui.client.gui.component.GuiScrollPanel;
 import com.x4yi.x4ui.client.gui.component.layout.FlexAlign;
 import com.x4yi.x4ui.client.gui.component.layout.FlexDirection;
 import com.x4yi.x4ui.client.gui.utils.Insets;
+import com.x4yi.x4ui.client.gui.utils.ScreenBackdrop;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.GuiScreen;
-import net.minecraft.client.resources.I18n;
 
 import java.awt.Desktop;
 import java.io.File;
@@ -24,18 +24,6 @@ import java.util.List;
 import java.util.Locale;
 
 public final class CompatibilityScreen extends GuiBaseScreen {
-    private static final int ACCENT_INCOMPAT = 0xFFE05252;
-    private static final int ACCENT_REPLACED = 0xFFE5B842;
-    private static final int CARD_BORDER_INCOMPAT = 0xFF6B2B2B;
-    private static final int CARD_BORDER_REPLACED = 0xFF3E4E68;
-    private static final int BADGE_BG_INCOMPAT = 0x55E05252;
-    private static final int BADGE_BG_REPLACED = 0x55E5B842;
-    private static final int BADGE_FEATURE = 0xFF4FB3E8;
-    private static final int TEXT_SUBTITLE = 0xFFA2AEC0;
-    private static final int TEXT_BODY = 0xFFD0D8E4;
-    private static final int TEXT_ACTION = 0xFFE8C872;
-    private static final int DIVIDER_COLOR = 0xFF262C3A;
-
     private final List<IncompatibleModRegistry.IncompatibleEntry> incompatible;
     private final List<IncompatibleModRegistry.IncompatibleEntry> replaced;
     private final boolean blocking;
@@ -57,7 +45,10 @@ public final class CompatibilityScreen extends GuiBaseScreen {
         this.incompatible = sanitizeEntries(incompatible);
         this.replaced = sanitizeEntries(replaced);
         this.blocking = !this.incompatible.isEmpty();
-        this.dimColor = 0xD8080A10;
+        setTheme(UiTheme.INSTANCE);
+        setDimColor(UiTheme.INSTANCE.getWindowBackdropDimColor());
+        setBackdrop(ScreenBackdrop.THEME_DEFAULT);
+        setEscCloses(!this.blocking);
     }
 
     public boolean isBlocking() {
@@ -79,16 +70,20 @@ public final class CompatibilityScreen extends GuiBaseScreen {
         int winW = computeWindowWidth(this.width);
         int winH = computeWindowHeight(this.height);
         int innerW = Math.max(200, winW - 20);
-        int accentColor = this.blocking ? ACCENT_INCOMPAT : ACCENT_REPLACED;
+        int accentColor = this.blocking ? UiTheme.INSTANCE.getStatusFailColor() : UiTheme.INSTANCE.getPrimaryColor();
 
         this.window = createCenteredWindow(winW, winH);
         this.window.setTheme(UiTheme.INSTANCE);
+        this.window.setBackgroundColor(UiTheme.INSTANCE.getBackgroundColor());
+        this.window.setBorderColor(UiTheme.INSTANCE.getWindowBorderColor());
+        this.window.setBorderWidth(1);
+        this.window.setCornerRadius(4);
         this.window.setPadding(new Insets(10));
         this.window.setGap(8);
 
-        this.accentBar = new GuiPanel(0, 0, innerW, 3);
+        this.accentBar = new GuiPanel(0, 0, innerW, 2);
         this.accentBar.setBackgroundColor(accentColor);
-        this.accentBar.setCornerRadius(2);
+        this.accentBar.setCornerRadius(1);
         this.window.addChild(this.accentBar);
 
         this.headerColumn = GuiPanel.column(3);
@@ -96,7 +91,7 @@ public final class CompatibilityScreen extends GuiBaseScreen {
         this.window.addChild(this.headerColumn);
 
         this.divider = new GuiPanel(0, 0, innerW, 1);
-        this.divider.setBackgroundColor(DIVIDER_COLOR);
+        this.divider.setBackgroundColor(UiTheme.INSTANCE.getDividerColor());
         this.window.addChild(this.divider);
 
         this.scrollViewWidth = innerW;
@@ -122,7 +117,7 @@ public final class CompatibilityScreen extends GuiBaseScreen {
         int winW = computeWindowWidth(newWidth);
         int winH = computeWindowHeight(newHeight);
         int innerW = Math.max(200, winW - 20);
-        int accentColor = this.blocking ? ACCENT_INCOMPAT : ACCENT_REPLACED;
+        int accentColor = this.blocking ? UiTheme.INSTANCE.getStatusFailColor() : UiTheme.INSTANCE.getPrimaryColor();
 
         this.window.setWidth(winW);
         this.window.setHeight(winH);
@@ -155,14 +150,6 @@ public final class CompatibilityScreen extends GuiBaseScreen {
         }
     }
 
-    @Override
-    protected void keyTyped(char typedChar, int keyCode) throws IOException {
-        if (keyCode == 1 && this.blocking) {
-            return;
-        }
-        super.keyTyped(typedChar, keyCode);
-    }
-
     private void rebuildHeader(int innerW, int accentColor) {
         this.headerColumn.clearChildren();
         String titleText = this.blocking
@@ -172,14 +159,12 @@ public final class CompatibilityScreen extends GuiBaseScreen {
                 ? tr("aureum.compat.subtitle", "Resolve the conflicts below before starting Minecraft with Aureum.")
                 : tr("aureum.compat.replaced_subtitle", "These mods provide features already built into Aureum and can be safely removed.");
 
-        GuiLabel titleLabel = new GuiLabel(0, 0, titleText, accentColor);
-        titleLabel.setWidth(innerW);
-        this.headerColumn.addChild(titleLabel);
+        for (String line : wrapText(titleText, innerW, this.fontRenderer)) {
+            this.headerColumn.addChild(GuiLabel.of(line, accentColor));
+        }
 
         for (String line : wrapText(subtitleText, innerW, this.fontRenderer)) {
-            GuiLabel subLabel = new GuiLabel(0, 0, line, TEXT_SUBTITLE);
-            subLabel.setWidth(innerW);
-            this.headerColumn.addChild(subLabel);
+            this.headerColumn.addChild(GuiLabel.of(line, UiTheme.INSTANCE.getMutedTextColor()));
         }
     }
 
@@ -196,7 +181,7 @@ public final class CompatibilityScreen extends GuiBaseScreen {
         if (!this.incompatible.isEmpty()) {
             String sectionTitle = tr("aureum.compat.section.incompatible", "Incompatible Mods (Must Remove or Disable)")
                     + " (" + this.incompatible.size() + ")";
-            this.contentScroll.addChild(buildSectionHeader(sectionTitle, cardW, ACCENT_INCOMPAT));
+            this.contentScroll.addChild(buildSectionHeader(sectionTitle, cardW, UiTheme.INSTANCE.getStatusFailColor()));
             for (IncompatibleModRegistry.IncompatibleEntry entry : this.incompatible) {
                 this.contentScroll.addChild(buildEntryCard(entry, cardW));
             }
@@ -205,45 +190,42 @@ public final class CompatibilityScreen extends GuiBaseScreen {
         if (!this.replaced.isEmpty()) {
             String sectionTitle = tr("aureum.compat.section.replaced", "Replaced by Aureum (Recommended to Remove)")
                     + " (" + this.replaced.size() + ")";
-            this.contentScroll.addChild(buildSectionHeader(sectionTitle, cardW, ACCENT_REPLACED));
+            this.contentScroll.addChild(buildSectionHeader(sectionTitle, cardW, UiTheme.INSTANCE.getPrimaryColor()));
             for (IncompatibleModRegistry.IncompatibleEntry entry : this.replaced) {
                 this.contentScroll.addChild(buildEntryCard(entry, cardW));
             }
         }
 
         this.contentScroll.setScrollY(0);
+        this.contentScroll.setTargetScrollY(0);
         this.contentScroll.requestLayout();
     }
 
     private GuiPanel buildSectionHeader(String text, int width, int color) {
         GuiPanel row = new GuiPanel(0, 0, width, 14);
-        row.setFlexDirection(FlexDirection.HORIZONTAL);
-        row.setAlignItems(FlexAlign.CENTER);
+        row.setFlexDirection(FlexDirection.VERTICAL);
+        row.setHugContent(true);
         row.setPadding(new Insets(2, 2, 0, 2));
-        GuiLabel lbl = new GuiLabel(0, 0, text, color);
-        lbl.setWidth(Math.max(40, width - 4));
-        row.addChild(lbl);
+        for (String line : wrapText(text, Math.max(40, width - 4), this.fontRenderer)) {
+            row.addChild(new GuiLabel(0, 0, line, color));
+        }
         return row;
     }
 
     private GuiPanel buildEntryCard(IncompatibleModRegistry.IncompatibleEntry entry, int cardW) {
         boolean isIncompat = entry.isIncompatible();
-        int accentColor = isIncompat ? ACCENT_INCOMPAT : ACCENT_REPLACED;
-        int borderColor = isIncompat ? CARD_BORDER_INCOMPAT : CARD_BORDER_REPLACED;
-        int badgeBg = isIncompat ? BADGE_BG_INCOMPAT : BADGE_BG_REPLACED;
+        int accentColor = isIncompat ? UiTheme.INSTANCE.getStatusFailColor() : UiTheme.INSTANCE.getPrimaryColor();
+        int borderColor = isIncompat ? UiTheme.INSTANCE.getIncompatibleCardBorderColor() : UiTheme.INSTANCE.getCardBorderColor();
+        int badgeBg = (accentColor & 0x00FFFFFF) | UiTheme.INSTANCE.getBadgeAlphaMask();
 
         int innerW = Math.max(120, cardW - 16);
         List<String> reasonLines = wrapText(entry.reason(), innerW, this.fontRenderer);
         List<String> actionLines = wrapText(entry.action(), innerW, this.fontRenderer);
         boolean hasFeature = entry.replacedFeature() != null && !entry.replacedFeature().isBlank();
 
-        int cardH = 12 + 14 + (hasFeature ? 13 : 0)
-                + Math.max(1, reasonLines.size()) * 11
-                + Math.max(1, actionLines.size()) * 11
-                + 10;
-
-        GuiPanel card = new GuiPanel(0, 0, cardW, cardH);
+        GuiPanel card = new GuiPanel(0, 0, cardW, 24);
         card.setFlexDirection(FlexDirection.VERTICAL);
+        card.setHugContent(true);
         card.setPadding(new Insets(6, 8, 6, 8));
         card.setGap(3);
         card.setBackgroundColor(UiTheme.INSTANCE.getCardBackgroundColor());
@@ -262,9 +244,9 @@ public final class CompatibilityScreen extends GuiBaseScreen {
         int badgeW = measureText(badgeText, this.fontRenderer) + 10;
 
         String headerText = safeString(entry.displayName()) + " (" + safeString(entry.modId()) + ")";
-        GuiLabel nameLabel = new GuiLabel(0, 0, headerText, UiTheme.INSTANCE.getTextColor());
+        com.aureum.gui.components.ClippedLabel nameLabel = new com.aureum.gui.components.ClippedLabel(
+                Math.max(40, innerW - badgeW - 8), 14, headerText, UiTheme.INSTANCE.getTextColor());
         nameLabel.setFlexGrow(1.0f);
-        nameLabel.setWidth(Math.max(40, innerW - badgeW - 8));
         topRow.addChild(nameLabel);
 
         GuiPanel badgePill = new GuiPanel(0, 0, badgeW, 13);
@@ -278,22 +260,18 @@ public final class CompatibilityScreen extends GuiBaseScreen {
         card.addChild(topRow);
 
         if (hasFeature) {
-            String featureText = tr("aureum.compat.covered_by", "Covered by: ") + entry.replacedFeature();
-            GuiLabel featureLabel = new GuiLabel(0, 0, featureText, BADGE_FEATURE);
-            featureLabel.setWidth(innerW);
-            card.addChild(featureLabel);
+            String featureText = GuiI18n.tr("aureum.compat.covered_by", "Covered by: %s", entry.replacedFeature());
+            for (String line : wrapText(featureText, innerW, this.fontRenderer)) {
+                card.addChild(new GuiLabel(0, 0, line, UiTheme.INSTANCE.getRecommendationTipColor()));
+            }
         }
 
         for (String line : reasonLines) {
-            GuiLabel lineLabel = new GuiLabel(0, 0, line, TEXT_BODY);
-            lineLabel.setWidth(innerW);
-            card.addChild(lineLabel);
+            card.addChild(new GuiLabel(0, 0, line, UiTheme.INSTANCE.getTextColor()));
         }
 
         for (String line : actionLines) {
-            GuiLabel lineLabel = new GuiLabel(0, 0, line, TEXT_ACTION);
-            lineLabel.setWidth(innerW);
-            card.addChild(lineLabel);
+            card.addChild(new GuiLabel(0, 0, line, UiTheme.INSTANCE.getSecondaryColor()));
         }
 
         return card;
@@ -312,12 +290,12 @@ public final class CompatibilityScreen extends GuiBaseScreen {
             int modsW = buttonWidth(openModsLbl, innerW);
             int quitW = buttonWidth(quitLbl, innerW);
 
-            this.footerRow.addChild(new GuiButton(0, 0, cfgW, 20, openCfgLbl, () -> openDirectory("config"))
+            this.footerRow.addChild(GuiButton.of(cfgW, 20, openCfgLbl, () -> openDirectory("config"))
                     .withVariant(GuiButton.Variant.SECONDARY));
-            this.footerRow.addChild(new GuiButton(0, 0, modsW, 20, openModsLbl, () -> openDirectory("mods"))
+            this.footerRow.addChild(GuiButton.of(modsW, 20, openModsLbl, () -> openDirectory("mods"))
                     .withVariant(GuiButton.Variant.DEFAULT));
             this.footerRow.addChild(GuiPanel.spacer());
-            this.footerRow.addChild(new GuiButton(0, 0, quitW, 20, quitLbl, this::quitGame)
+            this.footerRow.addChild(GuiButton.of(quitW, 20, quitLbl, this::quitGame)
                     .withVariant(GuiButton.Variant.DANGER));
         } else {
             String openModsLbl = tr("aureum.compat.btn.open_mods", "Open Mods Folder");
@@ -328,20 +306,20 @@ public final class CompatibilityScreen extends GuiBaseScreen {
             int dontShowW = buttonWidth(dontShowLbl, innerW);
             int continueW = buttonWidth(continueLbl, innerW);
 
-            this.footerRow.addChild(new GuiButton(0, 0, modsW, 20, openModsLbl, () -> openDirectory("mods"))
+            this.footerRow.addChild(GuiButton.of(modsW, 20, openModsLbl, () -> openDirectory("mods"))
                     .withVariant(GuiButton.Variant.DEFAULT));
-            this.footerRow.addChild(new GuiButton(0, 0, dontShowW, 20, dontShowLbl, this::suppressAndContinue)
+            this.footerRow.addChild(GuiButton.of(dontShowW, 20, dontShowLbl, this::suppressAndContinue)
                     .withVariant(GuiButton.Variant.GHOST));
             this.footerRow.addChild(GuiPanel.spacer());
-            this.footerRow.addChild(new GuiButton(0, 0, continueW, 20, continueLbl, this::closeScreen)
+            this.footerRow.addChild(GuiButton.of(continueW, 20, continueLbl, this::closeScreen)
                     .withVariant(GuiButton.Variant.PRIMARY));
         }
     }
 
     private int buttonWidth(String label, int innerW) {
         int measured = measureText(label, this.fontRenderer) + 18;
-        int maxBtnW = Math.max(70, (innerW - 16) / 3);
-        return Math.max(70, Math.min(maxBtnW, measured));
+        int maxBtnW = Math.max(60, (innerW - 24) / 3);
+        return Math.max(60, Math.min(maxBtnW, measured));
     }
 
     private void quitGame() {
@@ -357,15 +335,21 @@ public final class CompatibilityScreen extends GuiBaseScreen {
     }
 
     public static int computeWindowWidth(int screenWidth) {
-        if (screenWidth <= 304) {
+        if (screenWidth <= 0) {
             return 280;
+        }
+        if (screenWidth <= 304) {
+            return Math.min(280, Math.max(160, screenWidth - 8));
         }
         return Math.min(screenWidth - 24, 540);
     }
 
     public static int computeWindowHeight(int screenHeight) {
-        if (screenHeight <= 214) {
+        if (screenHeight <= 0) {
             return 190;
+        }
+        if (screenHeight <= 214) {
+            return Math.min(190, Math.max(120, screenHeight - 8));
         }
         return Math.min(screenHeight - 24, 340);
     }
@@ -388,44 +372,19 @@ public final class CompatibilityScreen extends GuiBaseScreen {
             } catch (Throwable ignored) {
             }
         }
-        int maxChars = Math.max(8, safeWidth / 6);
-        List<String> lines = new ArrayList<>();
-        for (String paragraph : text.split("\\R")) {
+        String[] paragraphs = text.split("\\R");
+        List<String> raw = new ArrayList<>(paragraphs.length);
+        for (String paragraph : paragraphs) {
             String trimmed = paragraph.trim();
-            if (trimmed.isEmpty()) {
-                continue;
-            }
-            String[] words = trimmed.split("\\s+");
-            StringBuilder current = new StringBuilder();
-            for (String word : words) {
-                if (word.length() > maxChars) {
-                    if (current.length() > 0) {
-                        lines.add(current.toString());
-                        current.setLength(0);
-                    }
-                    int offset = 0;
-                    while (offset < word.length()) {
-                        int end = Math.min(word.length(), offset + maxChars);
-                        lines.add(word.substring(offset, end));
-                        offset = end;
-                    }
-                    continue;
-                }
-                if (current.length() == 0) {
-                    current.append(word);
-                } else if (current.length() + 1 + word.length() <= maxChars) {
-                    current.append(' ').append(word);
-                } else {
-                    lines.add(current.toString());
-                    current.setLength(0);
-                    current.append(word);
-                }
-            }
-            if (current.length() > 0) {
-                lines.add(current.toString());
+            if (!trimmed.isEmpty()) {
+                raw.add(trimmed.replaceAll("\\s+", " "));
             }
         }
-        return lines.isEmpty() ? List.of(text) : Collections.unmodifiableList(lines);
+        if (raw.isEmpty()) {
+            return List.of(text);
+        }
+        List<String> wrapped = SmartTooltipLayout.wrapLines(raw, s -> s.length() * 6, safeWidth);
+        return wrapped.isEmpty() ? List.of(text) : Collections.unmodifiableList(wrapped);
     }
 
     private static int measureText(String text, FontRenderer fontRenderer) {
@@ -468,20 +427,19 @@ public final class CompatibilityScreen extends GuiBaseScreen {
     }
 
     public static String tr(String key, String fallback) {
-        try {
-            String value = I18n.format(key);
-            if (value != null && !value.equals(key)) {
-                return value;
-            }
-        } catch (Throwable ignored) {
-        }
-        return fallback;
+        return GuiI18n.tr(key, fallback);
     }
 
     public static void openDirectory(String subFolder) {
         Minecraft mc = Minecraft.getMinecraft();
         File base = mc != null && mc.gameDir != null ? mc.gameDir : new File(".");
         File target = new File(base, subFolder);
+        Thread opener = new Thread(() -> openDirectoryAsync(target), "Aureum-OpenDir");
+        opener.setDaemon(true);
+        opener.start();
+    }
+
+    private static void openDirectoryAsync(File target) {
         if (!target.exists()) {
             target.mkdirs();
         }
@@ -490,21 +448,21 @@ public final class CompatibilityScreen extends GuiBaseScreen {
                 Desktop.getDesktop().open(target);
                 return;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            AureumMod.LOGGER.warn("Desktop.open failed for {}", target, t);
         }
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         List<String> cmd = new ArrayList<>(2);
         if (os.contains("win")) {
             cmd.add("explorer");
-        } else if (os.contains("mac")) {
-            cmd.add("open");
         } else {
             cmd.add("xdg-open");
         }
         cmd.add(target.getAbsolutePath());
         try {
             new ProcessBuilder(cmd).start();
-        } catch (IOException ignored) {
+        } catch (IOException e) {
+            AureumMod.LOGGER.warn("Failed opening directory {}", target, e);
         }
     }
 }

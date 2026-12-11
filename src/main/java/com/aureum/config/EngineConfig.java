@@ -1,37 +1,137 @@
 package com.aureum.config;
 
 import com.aureum.engine.EngineConstants;
-import net.minecraftforge.common.config.Configuration;
 
 import java.nio.file.Path;
-import java.util.Locale;
 
 public final class EngineConfig {
-    public static final String CAT_ENGINE = "engine";
-    public static final String CAT_QUALITY = "quality";
+    public static final String CAT_PERFORMANCE = "performance";
     public static final String CAT_POWER = "power";
-    public static final String CAT_EXTRA = "extra";
-    public static final String CAT_FEATURES = "features";
+    public static final String CAT_QUALITY = "quality";
+    public static final String CAT_RESOURCE_PACKS = "resource_packs";
+    public static final String CAT_HUD = "hud";
+    public static final String CAT_ZOOM = "zoom";
+    public static final String CAT_INTERNALS = "internals";
 
     public static final int MIN_DYNAMIC_LIGHTS = 0;
     public static final int MAX_DYNAMIC_LIGHTS = EngineConstants.MAX_DYNAMIC_LIGHTS;
+    public static final int MIN_PARTICLES_PER_CELL = 0;
+    public static final int MAX_PARTICLES_PER_CELL = 256;
     public static final int MIN_UNFOCUSED_FPS = 0;
     public static final int MAX_UNFOCUSED_FPS = 240;
     public static final int MIN_MINIMIZED_FPS = 0;
     public static final int MAX_MINIMIZED_FPS = 60;
+    public static final int MIN_IDLE_TIMEOUT_SECONDS = 0;
+    public static final int MAX_IDLE_TIMEOUT_SECONDS = 600;
+    public static final int MIN_IDLE_FPS = 1;
+    public static final int MAX_IDLE_FPS = 60;
+    public static final float MIN_FPS_REDUCER_VOLUME = 0.0f;
+    public static final float MAX_FPS_REDUCER_VOLUME = 1.0f;
     public static final int MIN_MESHING_THREADS = 0;
     public static final int MAX_MESHING_THREADS = 32;
     public static final int MIN_FOG_START_CHUNKS = 0;
     public static final int MAX_FOG_START_CHUNKS = EngineConstants.MAX_RENDER_DISTANCE;
     public static final float MIN_FOG_DENSITY = 0.1f;
     public static final float MAX_FOG_DENSITY = 3.0f;
+
     public static final float MIN_ZOOM_DIVISOR = 1.5f;
-    public static final float MAX_ZOOM_DIVISOR = 12.0f;
+    public static final float MAX_ZOOM_DIVISOR = 50.0f;
+    public static final float MIN_ZOOM_SCROLL_STEP = 1.05f;
+    public static final float MAX_ZOOM_SCROLL_STEP = 1.50f;
+    public static final float MIN_ZOOM_TRANSITION_SPEED = 0.25f;
+    public static final float MAX_ZOOM_TRANSITION_SPEED = 3.0f;
+    public static final float MIN_ZOOM_RELATIVE_SENSITIVITY = 0.0f;
+    public static final float MAX_ZOOM_RELATIVE_SENSITIVITY = 1.0f;
+
+    public static final float MIN_FPS_HUD_SCALE = 0.5f;
+    public static final float MAX_FPS_HUD_SCALE = 2.0f;
+    public static final float MIN_FPS_HUD_OPACITY = 0.0f;
+    public static final float MAX_FPS_HUD_OPACITY = 1.0f;
+    public static final int MIN_FPS_HUD_OFFSET = 0;
+    public static final int MAX_FPS_HUD_OFFSET = 64;
+
+    public static final float MIN_CHUNK_FOV_BIAS = 0.0f;
+    public static final float MAX_CHUNK_FOV_BIAS = 0.50f;
+    public static final float DEFAULT_CHUNK_FOV_BIAS = 0.18f;
+    public static final float MIN_CHUNK_VERTICAL_WEIGHT = 0.25f;
+    public static final float MAX_CHUNK_VERTICAL_WEIGHT = 1.50f;
+    public static final float DEFAULT_CHUNK_VERTICAL_WEIGHT = 0.65f;
+    public static final int MIN_PENDING_MESH_TASKS = 32;
+    public static final int MAX_PENDING_MESH_TASKS = 256;
+    public static final int DEFAULT_PENDING_MESH_TASKS = 128;
+    public static final int MIN_COMPLETED_MESH_BACKPRESSURE = 16;
+    public static final int MAX_COMPLETED_MESH_BACKPRESSURE = 128;
+    public static final int DEFAULT_COMPLETED_MESH_BACKPRESSURE = 48;
+    public static final float MIN_REPRIORITIZE_ANGLE_DEG = 5.0f;
+    public static final float MAX_REPRIORITIZE_ANGLE_DEG = 45.0f;
+    public static final float DEFAULT_REPRIORITIZE_ANGLE_DEG = 15.0f;
+    public static final float MIN_MANUAL_BUDGET_MS = 0.0f;
+    public static final float MIN_NONZERO_MANUAL_BUDGET_MS = 0.4f;
+    public static final float MAX_CAPTURE_BUDGET_MS = 4.0f;
+    public static final float MAX_UPLOAD_BUDGET_MS = 5.0f;
+    public static final float MIN_UNLIMITED_FLOOR_MS = 0.4f;
+    public static final float MAX_UNLIMITED_FLOOR_MS = 2.5f;
+    public static final float DEFAULT_UNLIMITED_FLOOR_MS = 0.85f;
+    public static final int MIN_REGION_CREATES_PER_FRAME = 1;
+    public static final int MAX_REGION_CREATES_PER_FRAME = 8;
+    public static final int DEFAULT_REGION_CREATES_PER_FRAME = 3;
+    public static final int MIN_VBO_GROWS_PER_FRAME = 1;
+    public static final int MAX_VBO_GROWS_PER_FRAME = 4;
+    public static final int DEFAULT_VBO_GROWS_PER_FRAME = 1;
+    public static final float MIN_COARSE_VISIBILITY_ANGLE_DEG = 0.2f;
+    public static final float MAX_COARSE_VISIBILITY_ANGLE_DEG = 5.0f;
+    public static final float DEFAULT_COARSE_VISIBILITY_ANGLE_DEG = 1.5f;
+    public static final float MIN_COARSE_VISIBILITY_MOVE_BLOCKS = 0.1f;
+    public static final float MAX_COARSE_VISIBILITY_MOVE_BLOCKS = 2.0f;
+    public static final float DEFAULT_COARSE_VISIBILITY_MOVE_BLOCKS = 0.5f;
+    public static final int MIN_DYNAMIC_LIGHT_SCAN_INTERVAL_TICKS = 1;
+    public static final int MAX_DYNAMIC_LIGHT_SCAN_INTERVAL_TICKS = 4;
+    public static final int DEFAULT_DYNAMIC_LIGHT_SCAN_INTERVAL_TICKS = 1;
 
     public enum FpsDisplayMode {
         OFF,
         SIMPLE,
+        EXTENDED,
         ADVANCED
+    }
+
+    public enum FpsHudPosition {
+        TOP_LEFT,
+        TOP_CENTER,
+        TOP_RIGHT,
+        BOTTOM_LEFT,
+        BOTTOM_RIGHT
+    }
+
+    public enum FpsHudStyle {
+        BOX,
+        COMPACT,
+        TRANSPARENT
+    }
+
+    public enum FpsHudColorMode {
+        NEUTRAL,
+        DYNAMIC,
+        ACCENT
+    }
+
+    public enum ZoomMode {
+        HOLD,
+        TOGGLE,
+        PERSISTENT
+    }
+
+    public enum ZoomTransition {
+        OFF,
+        SMOOTH,
+        LINEAR,
+        EASE_OUT
+    }
+
+    public enum ZoomCinematicMode {
+        OFF,
+        VANILLA,
+        MULTIPLIED
     }
 
     public enum VramPreset {
@@ -39,6 +139,13 @@ public final class EngineConfig {
         CONSERVATIVE,
         BALANCED,
         GENEROUS
+    }
+
+    public enum TerrainCullingMode {
+        AUTO,
+        CPU,
+        GPU_COMPUTE,
+        GPU_HIZ
     }
 
     public enum DynamicLightMode {
@@ -53,342 +160,323 @@ public final class EngineConfig {
         FANCY
     }
 
-    public boolean hardwareInitialized = false;
-    public VramPreset vramPreset = VramPreset.AUTO;
+    public volatile boolean hardwareInitialized = false;
+    public volatile VramPreset vramPreset = VramPreset.AUTO;
+    public volatile TerrainCullingMode terrainCullingMode = TerrainCullingMode.AUTO;
+    public volatile int meshingThreads = 0;
 
-    public boolean enableFastTesrBatching = true;
-    public boolean enableSmartAnimations = true;
-    public boolean enableCaveCulling = true;
-    public boolean enableCircularRenderDistance = true;
-    public boolean enableFogCulling = true;
-    public boolean enableFastParticles = true;
-    public boolean enableFastClouds = true;
-    public boolean enableFastWeather = true;
-    public boolean skipClientRelightNonSurface = false;
-    public boolean enableFastEntityUnload = true;
-    public boolean enableCustomFog = true;
-    public int fogStartChunks = 0;
-    public float fogDensity = 1.0f;
-    public boolean enableAtmosphericFog = true;
-    public boolean enableF3Overlay = true;
+    public volatile boolean enableFastTesrBatching = true;
+    public volatile boolean enableSmartAnimations = true;
+    public volatile boolean enableCaveCulling = true;
+    public volatile boolean enableCircularRenderDistance = true;
+    public volatile boolean enableFogCulling = true;
+    public volatile boolean enableFastParticles = true;
+    public volatile int maxParticlesPerCell = 24;
+    public volatile boolean enableFastClouds = true;
+    public volatile boolean enableFastWeather = true;
+    public volatile boolean skipClientRelightNonSurface = false;
+    public volatile boolean enableFastEntityUnload = true;
+    public volatile boolean suppressReplacedModsNotice = false;
+
+    public volatile boolean enableFpsReducer = true;
+    public volatile int unfocusedMaxFps = 15;
+    public volatile int minimizedMaxFps = 5;
+    public volatile int idleTimeoutSeconds = 300;
+    public volatile int idleMaxFps = 10;
+    public volatile float fpsReducerVolume = 0.25f;
+    public volatile boolean fpsReducerPauseAnimations = true;
+
+    public volatile boolean enableSmoothFluidLighting = true;
+    public volatile boolean enableClearWater = true;
+    public volatile boolean enableFastLeavesFill = false;
+    public volatile DynamicLightMode dynamicLightMode = DynamicLightMode.FAST;
+    public volatile int maxDynamicLights = 32;
+    public volatile boolean disableLightsInLiquids = false;
+    public volatile boolean enableCustomFog = true;
+    public volatile int fogStartChunks = 0;
+    public volatile float fogDensity = 1.0f;
+    public volatile boolean enableAtmosphericFog = true;
+    public volatile boolean enableSkyHorizonFix = true;
 
     public volatile boolean enableCtm = true;
     public volatile BetterGrassMode betterGrassMode = BetterGrassMode.OFF;
     public volatile boolean enableBetterSnow = false;
-    public boolean enableCustomSky = true;
+    public volatile boolean enableCustomSky = true;
     public volatile boolean enableCustomColormaps = true;
-    public boolean enableCem = true;
-    public boolean enableRandomEntities = true;
+    public volatile boolean enableCem = true;
+    public volatile boolean enableRandomEntities = true;
     public volatile boolean enableEmissiveTextures = true;
 
-    public DynamicLightMode dynamicLightMode = DynamicLightMode.FAST;
-    public int maxDynamicLights = 32;
+    public volatile FpsDisplayMode fpsDisplayMode = FpsDisplayMode.OFF;
+    public volatile FpsHudPosition fpsHudPosition = FpsHudPosition.TOP_LEFT;
+    public volatile FpsHudStyle fpsHudStyle = FpsHudStyle.BOX;
+    public volatile FpsHudColorMode fpsHudColorMode = FpsHudColorMode.NEUTRAL;
+    public volatile float fpsHudScale = 1.0f;
+    public volatile float fpsHudOpacity = 0.70f;
+    public volatile int fpsHudOffsetX = 6;
+    public volatile int fpsHudOffsetY = 6;
+    public volatile boolean fpsHudShowMemory = false;
+    public volatile boolean fpsHudHideInF3 = true;
+    public volatile boolean enableF3Overlay = true;
 
-    public boolean enableDynamicFps = true;
-    public int unfocusedMaxFps = 15;
-    public int minimizedMaxFps = 5;
-    public boolean pauseAnimationsWhenUnfocused = true;
+    public volatile boolean enableZoom = true;
+    public volatile ZoomMode zoomMode = ZoomMode.HOLD;
+    public volatile float zoomDivisor = 4.0f;
+    public volatile boolean zoomScroll = true;
+    public volatile float zoomScrollStep = 1.18f;
+    public volatile boolean zoomRememberScroll = false;
+    public volatile ZoomTransition zoomTransition = ZoomTransition.SMOOTH;
+    public volatile float zoomTransitionSpeed = 1.0f;
+    public volatile float zoomRelativeSensitivity = 0.75f;
+    public volatile ZoomCinematicMode zoomCinematicMode = ZoomCinematicMode.OFF;
+    public volatile boolean zoomDisableBobbing = true;
+    public volatile boolean zoomVignette = false;
+    public volatile boolean zoomHideHand = true;
 
-    public FpsDisplayMode fpsDisplayMode = FpsDisplayMode.OFF;
-    public boolean enableZoom = true;
-    public float zoomDivisor = 4.0f;
-    public boolean zoomSmooth = true;
-    public boolean zoomScroll = true;
-    public boolean zoomCinematic = true;
-    public boolean zoomHideHand = true;
-    public boolean suppressReplacedModsNotice = false;
-
-    public int meshingThreads = 0;
+    public volatile float chunkFovBiasStrength = DEFAULT_CHUNK_FOV_BIAS;
+    public volatile float chunkVerticalDistanceWeight = DEFAULT_CHUNK_VERTICAL_WEIGHT;
+    public volatile int maxPendingMeshTasks = DEFAULT_PENDING_MESH_TASKS;
+    public volatile int maxCompletedMeshBackpressure = DEFAULT_COMPLETED_MESH_BACKPRESSURE;
+    public volatile float reprioritizeAngleDeg = DEFAULT_REPRIORITIZE_ANGLE_DEG;
+    public volatile float captureBudgetMs = 0.0f;
+    public volatile float uploadBudgetMs = 0.0f;
+    public volatile float unlimitedFrameFloorMs = DEFAULT_UNLIMITED_FLOOR_MS;
+    public volatile int maxRegionCreatesPerFrame = DEFAULT_REGION_CREATES_PER_FRAME;
+    public volatile int maxVboGrowsPerFrame = DEFAULT_VBO_GROWS_PER_FRAME;
+    public volatile float coarseVisibilityAngleDeg = DEFAULT_COARSE_VISIBILITY_ANGLE_DEG;
+    public volatile float coarseVisibilityMoveBlocks = DEFAULT_COARSE_VISIBILITY_MOVE_BLOCKS;
+    public volatile int dynamicLightScanIntervalTicks = DEFAULT_DYNAMIC_LIGHT_SCAN_INTERVAL_TICKS;
+    public volatile boolean autoDeferDynamicLightsToPulsar = true;
+    public volatile boolean enableFlareMetadataExport = true;
+    public volatile boolean enableExternalSpriteSync = true;
+    public volatile boolean enableVintageFixPalettePrewarm = true;
 
     public static EngineConfig defaults() {
         return new EngineConfig();
     }
 
     public static EngineConfig loadOrCreate(Path path) {
-        EngineConfig cfg = new EngineConfig();
-        Configuration forge = new Configuration(path.toFile());
-        forge.load();
-        cfg.syncFromForge(forge);
-        cfg.sanitize();
-        if (forge.hasChanged()) {
-            forge.save();
-        }
-        return cfg;
+        return EngineConfigSerializer.loadOrCreate(path);
     }
 
     public void save(Path path) {
-        sanitize();
-        Configuration forge = new Configuration(path.toFile());
-        forge.load();
-        writeToForge(forge);
-        forge.save();
+        EngineConfigSerializer.save(this, path);
+    }
+
+    public void saveAsync(Path path) {
+        EngineConfigSerializer.saveAsync(this, path);
+    }
+
+    public EngineConfig copy() {
+        EngineConfig out = new EngineConfig();
+        out.copyFrom(this);
+        return out;
     }
 
     public void resetToDefaults() {
+        copyFrom(defaults());
+    }
+
+    public void resetInternalsToDefaults() {
         EngineConfig def = defaults();
-        this.hardwareInitialized = def.hardwareInitialized;
-        this.vramPreset = def.vramPreset;
-        this.enableFastTesrBatching = def.enableFastTesrBatching;
-        this.enableSmartAnimations = def.enableSmartAnimations;
-        this.enableCaveCulling = def.enableCaveCulling;
-        this.enableCircularRenderDistance = def.enableCircularRenderDistance;
-        this.enableFogCulling = def.enableFogCulling;
-        this.enableFastParticles = def.enableFastParticles;
-        this.enableFastClouds = def.enableFastClouds;
-        this.enableFastWeather = def.enableFastWeather;
-        this.skipClientRelightNonSurface = def.skipClientRelightNonSurface;
-        this.enableFastEntityUnload = def.enableFastEntityUnload;
-        this.enableCustomFog = def.enableCustomFog;
-        this.fogStartChunks = def.fogStartChunks;
-        this.fogDensity = def.fogDensity;
-        this.enableAtmosphericFog = def.enableAtmosphericFog;
-        this.enableF3Overlay = def.enableF3Overlay;
-        this.enableCtm = def.enableCtm;
-        this.betterGrassMode = def.betterGrassMode;
-        this.enableBetterSnow = def.enableBetterSnow;
-        this.enableCustomSky = def.enableCustomSky;
-        this.enableCustomColormaps = def.enableCustomColormaps;
-        this.enableCem = def.enableCem;
-        this.enableRandomEntities = def.enableRandomEntities;
-        this.enableEmissiveTextures = def.enableEmissiveTextures;
-        this.dynamicLightMode = def.dynamicLightMode;
-        this.maxDynamicLights = def.maxDynamicLights;
-        this.enableDynamicFps = def.enableDynamicFps;
-        this.unfocusedMaxFps = def.unfocusedMaxFps;
-        this.minimizedMaxFps = def.minimizedMaxFps;
-        this.pauseAnimationsWhenUnfocused = def.pauseAnimationsWhenUnfocused;
-        this.fpsDisplayMode = def.fpsDisplayMode;
-        this.enableZoom = def.enableZoom;
-        this.zoomDivisor = def.zoomDivisor;
-        this.zoomSmooth = def.zoomSmooth;
-        this.zoomScroll = def.zoomScroll;
-        this.zoomCinematic = def.zoomCinematic;
-        this.zoomHideHand = def.zoomHideHand;
-        this.suppressReplacedModsNotice = def.suppressReplacedModsNotice;
-        this.meshingThreads = def.meshingThreads;
+        this.chunkFovBiasStrength = def.chunkFovBiasStrength;
+        this.chunkVerticalDistanceWeight = def.chunkVerticalDistanceWeight;
+        this.maxPendingMeshTasks = def.maxPendingMeshTasks;
+        this.maxCompletedMeshBackpressure = def.maxCompletedMeshBackpressure;
+        this.reprioritizeAngleDeg = def.reprioritizeAngleDeg;
+        this.captureBudgetMs = def.captureBudgetMs;
+        this.uploadBudgetMs = def.uploadBudgetMs;
+        this.unlimitedFrameFloorMs = def.unlimitedFrameFloorMs;
+        this.maxRegionCreatesPerFrame = def.maxRegionCreatesPerFrame;
+        this.maxVboGrowsPerFrame = def.maxVboGrowsPerFrame;
+        this.coarseVisibilityAngleDeg = def.coarseVisibilityAngleDeg;
+        this.coarseVisibilityMoveBlocks = def.coarseVisibilityMoveBlocks;
+        this.dynamicLightScanIntervalTicks = def.dynamicLightScanIntervalTicks;
+        this.autoDeferDynamicLightsToPulsar = def.autoDeferDynamicLightsToPulsar;
+        this.enableFlareMetadataExport = def.enableFlareMetadataExport;
+        this.enableExternalSpriteSync = def.enableExternalSpriteSync;
+        this.enableVintageFixPalettePrewarm = def.enableVintageFixPalettePrewarm;
+    }
+
+    private void copyFrom(EngineConfig src) {
+        this.hardwareInitialized = src.hardwareInitialized;
+        this.vramPreset = src.vramPreset;
+        this.terrainCullingMode = src.terrainCullingMode;
+        this.meshingThreads = src.meshingThreads;
+
+        this.enableFastTesrBatching = src.enableFastTesrBatching;
+        this.enableSmartAnimations = src.enableSmartAnimations;
+        this.enableCaveCulling = src.enableCaveCulling;
+        this.enableCircularRenderDistance = src.enableCircularRenderDistance;
+        this.enableFogCulling = src.enableFogCulling;
+        this.enableFastParticles = src.enableFastParticles;
+        this.maxParticlesPerCell = src.maxParticlesPerCell;
+        this.enableFastClouds = src.enableFastClouds;
+        this.enableFastWeather = src.enableFastWeather;
+        this.skipClientRelightNonSurface = src.skipClientRelightNonSurface;
+        this.enableFastEntityUnload = src.enableFastEntityUnload;
+        this.suppressReplacedModsNotice = src.suppressReplacedModsNotice;
+
+        this.enableFpsReducer = src.enableFpsReducer;
+        this.unfocusedMaxFps = src.unfocusedMaxFps;
+        this.minimizedMaxFps = src.minimizedMaxFps;
+        this.idleTimeoutSeconds = src.idleTimeoutSeconds;
+        this.idleMaxFps = src.idleMaxFps;
+        this.fpsReducerVolume = src.fpsReducerVolume;
+        this.fpsReducerPauseAnimations = src.fpsReducerPauseAnimations;
+
+        this.enableSmoothFluidLighting = src.enableSmoothFluidLighting;
+        this.enableClearWater = src.enableClearWater;
+        this.enableFastLeavesFill = src.enableFastLeavesFill;
+        this.dynamicLightMode = src.dynamicLightMode;
+        this.maxDynamicLights = src.maxDynamicLights;
+        this.disableLightsInLiquids = src.disableLightsInLiquids;
+        this.enableCustomFog = src.enableCustomFog;
+        this.fogStartChunks = src.fogStartChunks;
+        this.fogDensity = src.fogDensity;
+        this.enableAtmosphericFog = src.enableAtmosphericFog;
+        this.enableSkyHorizonFix = src.enableSkyHorizonFix;
+
+        this.enableCtm = src.enableCtm;
+        this.betterGrassMode = src.betterGrassMode;
+        this.enableBetterSnow = src.enableBetterSnow;
+        this.enableCustomSky = src.enableCustomSky;
+        this.enableCustomColormaps = src.enableCustomColormaps;
+        this.enableCem = src.enableCem;
+        this.enableRandomEntities = src.enableRandomEntities;
+        this.enableEmissiveTextures = src.enableEmissiveTextures;
+
+        this.fpsDisplayMode = src.fpsDisplayMode;
+        this.fpsHudPosition = src.fpsHudPosition;
+        this.fpsHudStyle = src.fpsHudStyle;
+        this.fpsHudColorMode = src.fpsHudColorMode;
+        this.fpsHudScale = src.fpsHudScale;
+        this.fpsHudOpacity = src.fpsHudOpacity;
+        this.fpsHudOffsetX = src.fpsHudOffsetX;
+        this.fpsHudOffsetY = src.fpsHudOffsetY;
+        this.fpsHudShowMemory = src.fpsHudShowMemory;
+        this.fpsHudHideInF3 = src.fpsHudHideInF3;
+        this.enableF3Overlay = src.enableF3Overlay;
+
+        this.enableZoom = src.enableZoom;
+        this.zoomMode = src.zoomMode;
+        this.zoomDivisor = src.zoomDivisor;
+        this.zoomScroll = src.zoomScroll;
+        this.zoomScrollStep = src.zoomScrollStep;
+        this.zoomRememberScroll = src.zoomRememberScroll;
+        this.zoomTransition = src.zoomTransition;
+        this.zoomTransitionSpeed = src.zoomTransitionSpeed;
+        this.zoomRelativeSensitivity = src.zoomRelativeSensitivity;
+        this.zoomCinematicMode = src.zoomCinematicMode;
+        this.zoomDisableBobbing = src.zoomDisableBobbing;
+        this.zoomVignette = src.zoomVignette;
+        this.zoomHideHand = src.zoomHideHand;
+
+        this.chunkFovBiasStrength = src.chunkFovBiasStrength;
+        this.chunkVerticalDistanceWeight = src.chunkVerticalDistanceWeight;
+        this.maxPendingMeshTasks = src.maxPendingMeshTasks;
+        this.maxCompletedMeshBackpressure = src.maxCompletedMeshBackpressure;
+        this.reprioritizeAngleDeg = src.reprioritizeAngleDeg;
+        this.captureBudgetMs = src.captureBudgetMs;
+        this.uploadBudgetMs = src.uploadBudgetMs;
+        this.unlimitedFrameFloorMs = src.unlimitedFrameFloorMs;
+        this.maxRegionCreatesPerFrame = src.maxRegionCreatesPerFrame;
+        this.maxVboGrowsPerFrame = src.maxVboGrowsPerFrame;
+        this.coarseVisibilityAngleDeg = src.coarseVisibilityAngleDeg;
+        this.coarseVisibilityMoveBlocks = src.coarseVisibilityMoveBlocks;
+        this.dynamicLightScanIntervalTicks = src.dynamicLightScanIntervalTicks;
+        this.autoDeferDynamicLightsToPulsar = src.autoDeferDynamicLightsToPulsar;
+        this.enableFlareMetadataExport = src.enableFlareMetadataExport;
+        this.enableExternalSpriteSync = src.enableExternalSpriteSync;
+        this.enableVintageFixPalettePrewarm = src.enableVintageFixPalettePrewarm;
     }
 
     public void sanitize() {
         if (vramPreset == null) {
             vramPreset = VramPreset.AUTO;
         }
+        if (terrainCullingMode == null) {
+            terrainCullingMode = TerrainCullingMode.AUTO;
+        }
         if (dynamicLightMode == null) {
             dynamicLightMode = DynamicLightMode.FAST;
-        }
-        if (fpsDisplayMode == null) {
-            fpsDisplayMode = FpsDisplayMode.OFF;
         }
         if (betterGrassMode == null) {
             betterGrassMode = BetterGrassMode.OFF;
         }
-        maxDynamicLights = Math.max(MIN_DYNAMIC_LIGHTS, Math.min(MAX_DYNAMIC_LIGHTS, maxDynamicLights));
-        unfocusedMaxFps = Math.max(MIN_UNFOCUSED_FPS, Math.min(MAX_UNFOCUSED_FPS, unfocusedMaxFps));
-        minimizedMaxFps = Math.max(MIN_MINIMIZED_FPS, Math.min(MAX_MINIMIZED_FPS, minimizedMaxFps));
-        meshingThreads = Math.max(MIN_MESHING_THREADS, Math.min(MAX_MESHING_THREADS, meshingThreads));
-        fogStartChunks = Math.max(MIN_FOG_START_CHUNKS, Math.min(MAX_FOG_START_CHUNKS, fogStartChunks));
-        if (Float.isNaN(fogDensity) || Float.isInfinite(fogDensity)) {
-            fogDensity = 1.0f;
+        if (fpsDisplayMode == null) {
+            fpsDisplayMode = FpsDisplayMode.OFF;
         }
-        fogDensity = Math.max(MIN_FOG_DENSITY, Math.min(MAX_FOG_DENSITY, fogDensity));
-        if (Float.isNaN(zoomDivisor) || Float.isInfinite(zoomDivisor)) {
-            zoomDivisor = 4.0f;
+        if (fpsHudPosition == null) {
+            fpsHudPosition = FpsHudPosition.TOP_LEFT;
         }
-        zoomDivisor = Math.max(MIN_ZOOM_DIVISOR, Math.min(MAX_ZOOM_DIVISOR, zoomDivisor));
+        if (fpsHudStyle == null) {
+            fpsHudStyle = FpsHudStyle.BOX;
+        }
+        if (fpsHudColorMode == null) {
+            fpsHudColorMode = FpsHudColorMode.NEUTRAL;
+        }
+        if (zoomMode == null) {
+            zoomMode = ZoomMode.HOLD;
+        }
+        if (zoomTransition == null) {
+            zoomTransition = ZoomTransition.SMOOTH;
+        }
+        if (zoomCinematicMode == null) {
+            zoomCinematicMode = ZoomCinematicMode.OFF;
+        }
+
+        maxDynamicLights = clampInt(maxDynamicLights, MIN_DYNAMIC_LIGHTS, MAX_DYNAMIC_LIGHTS);
+        maxParticlesPerCell = clampInt(maxParticlesPerCell, MIN_PARTICLES_PER_CELL, MAX_PARTICLES_PER_CELL);
+        unfocusedMaxFps = clampInt(unfocusedMaxFps, MIN_UNFOCUSED_FPS, MAX_UNFOCUSED_FPS);
+        minimizedMaxFps = clampInt(minimizedMaxFps, MIN_MINIMIZED_FPS, MAX_MINIMIZED_FPS);
+        idleTimeoutSeconds = clampInt(idleTimeoutSeconds, MIN_IDLE_TIMEOUT_SECONDS, MAX_IDLE_TIMEOUT_SECONDS);
+        idleMaxFps = clampInt(idleMaxFps, MIN_IDLE_FPS, MAX_IDLE_FPS);
+        fpsReducerVolume = clampFloat(fpsReducerVolume, MIN_FPS_REDUCER_VOLUME, MAX_FPS_REDUCER_VOLUME, 0.25f);
+        meshingThreads = clampInt(meshingThreads, MIN_MESHING_THREADS, MAX_MESHING_THREADS);
+        fogStartChunks = clampInt(fogStartChunks, MIN_FOG_START_CHUNKS, MAX_FOG_START_CHUNKS);
+        fogDensity = clampFloat(fogDensity, MIN_FOG_DENSITY, MAX_FOG_DENSITY, 1.0f);
+
+        fpsHudScale = clampFloat(fpsHudScale, MIN_FPS_HUD_SCALE, MAX_FPS_HUD_SCALE, 1.0f);
+        fpsHudOpacity = clampFloat(fpsHudOpacity, MIN_FPS_HUD_OPACITY, MAX_FPS_HUD_OPACITY, 0.70f);
+        fpsHudOffsetX = clampInt(fpsHudOffsetX, MIN_FPS_HUD_OFFSET, MAX_FPS_HUD_OFFSET);
+        fpsHudOffsetY = clampInt(fpsHudOffsetY, MIN_FPS_HUD_OFFSET, MAX_FPS_HUD_OFFSET);
+
+        zoomDivisor = clampFloat(zoomDivisor, MIN_ZOOM_DIVISOR, MAX_ZOOM_DIVISOR, 4.0f);
+        zoomScrollStep = clampFloat(zoomScrollStep, MIN_ZOOM_SCROLL_STEP, MAX_ZOOM_SCROLL_STEP, 1.18f);
+        zoomTransitionSpeed = clampFloat(zoomTransitionSpeed, MIN_ZOOM_TRANSITION_SPEED, MAX_ZOOM_TRANSITION_SPEED, 1.0f);
+        zoomRelativeSensitivity = clampFloat(zoomRelativeSensitivity, MIN_ZOOM_RELATIVE_SENSITIVITY, MAX_ZOOM_RELATIVE_SENSITIVITY, 0.75f);
+
+        chunkFovBiasStrength = clampFloat(chunkFovBiasStrength, MIN_CHUNK_FOV_BIAS, MAX_CHUNK_FOV_BIAS, DEFAULT_CHUNK_FOV_BIAS);
+        chunkVerticalDistanceWeight = clampFloat(chunkVerticalDistanceWeight, MIN_CHUNK_VERTICAL_WEIGHT, MAX_CHUNK_VERTICAL_WEIGHT, DEFAULT_CHUNK_VERTICAL_WEIGHT);
+        maxPendingMeshTasks = clampInt(maxPendingMeshTasks, MIN_PENDING_MESH_TASKS, MAX_PENDING_MESH_TASKS);
+        maxCompletedMeshBackpressure = clampInt(maxCompletedMeshBackpressure, MIN_COMPLETED_MESH_BACKPRESSURE, MAX_COMPLETED_MESH_BACKPRESSURE);
+        reprioritizeAngleDeg = clampFloat(reprioritizeAngleDeg, MIN_REPRIORITIZE_ANGLE_DEG, MAX_REPRIORITIZE_ANGLE_DEG, DEFAULT_REPRIORITIZE_ANGLE_DEG);
+        captureBudgetMs = sanitizeManualBudget(captureBudgetMs, MAX_CAPTURE_BUDGET_MS);
+        uploadBudgetMs = sanitizeManualBudget(uploadBudgetMs, MAX_UPLOAD_BUDGET_MS);
+        unlimitedFrameFloorMs = clampFloat(unlimitedFrameFloorMs, MIN_UNLIMITED_FLOOR_MS, MAX_UNLIMITED_FLOOR_MS, DEFAULT_UNLIMITED_FLOOR_MS);
+        maxRegionCreatesPerFrame = clampInt(maxRegionCreatesPerFrame, MIN_REGION_CREATES_PER_FRAME, MAX_REGION_CREATES_PER_FRAME);
+        maxVboGrowsPerFrame = clampInt(maxVboGrowsPerFrame, MIN_VBO_GROWS_PER_FRAME, MAX_VBO_GROWS_PER_FRAME);
+        coarseVisibilityAngleDeg = clampFloat(coarseVisibilityAngleDeg, MIN_COARSE_VISIBILITY_ANGLE_DEG, MAX_COARSE_VISIBILITY_ANGLE_DEG, DEFAULT_COARSE_VISIBILITY_ANGLE_DEG);
+        coarseVisibilityMoveBlocks = clampFloat(coarseVisibilityMoveBlocks, MIN_COARSE_VISIBILITY_MOVE_BLOCKS, MAX_COARSE_VISIBILITY_MOVE_BLOCKS, DEFAULT_COARSE_VISIBILITY_MOVE_BLOCKS);
+        dynamicLightScanIntervalTicks = clampInt(dynamicLightScanIntervalTicks, MIN_DYNAMIC_LIGHT_SCAN_INTERVAL_TICKS, MAX_DYNAMIC_LIGHT_SCAN_INTERVAL_TICKS);
     }
 
-    private void syncFromForge(Configuration forge) {
-        hardwareInitialized = forge.getBoolean(
-                "hardwareInitialized", CAT_ENGINE, hardwareInitialized,
-                "Indicates whether dynamic hardware auto-configuration has been applied.");
-
-        String vramRaw = forge.getString(
-                "vramPreset", CAT_ENGINE, vramPreset.name(),
-                "High-level VRAM budget preset: AUTO, CONSERVATIVE, BALANCED, GENEROUS",
-                new String[]{"AUTO", "CONSERVATIVE", "BALANCED", "GENEROUS"});
-        vramPreset = parseEnum(VramPreset.class, vramRaw, VramPreset.AUTO);
-
-        meshingThreads = forge.getInt(
-                "meshingThreads", CAT_ENGINE, meshingThreads, MIN_MESHING_THREADS, MAX_MESHING_THREADS,
-                "Async chunk meshing worker threads (0 = Auto).");
-        enableFastTesrBatching = forge.getBoolean(
-                "enableFastTesrBatching", CAT_ENGINE, enableFastTesrBatching,
-                "Batches compatible FastTESR tile entities into a single draw pass.");
-        enableSmartAnimations = forge.getBoolean(
-                "enableSmartAnimations", CAT_ENGINE, enableSmartAnimations,
-                "Only updates animated block textures visible inside the frustum.");
-        enableCaveCulling = forge.getBoolean(
-                "enableCaveCulling", CAT_ENGINE, enableCaveCulling,
-                "Enables directional occlusion graph culling for hidden caves and terrain.");
-        enableCircularRenderDistance = forge.getBoolean(
-                "enableCircularRenderDistance", CAT_ENGINE, enableCircularRenderDistance,
-                "Uses a circular render distance instead of a square grid.");
-        enableFogCulling = forge.getBoolean(
-                "enableFogCulling", CAT_ENGINE, enableFogCulling,
-                "Skips chunk sections beyond the active linear fog end distance.");
-        enableFastParticles = forge.getBoolean(
-                "enableFastParticles", CAT_ENGINE, enableFastParticles,
-                "Uses GPU instanced rendering and overdraw capping for standard particles.");
-        enableF3Overlay = forge.getBoolean(
-                "enableF3Overlay", CAT_ENGINE, enableF3Overlay,
-                "Shows renderer telemetry in the F3 debug screen.");
-        skipClientRelightNonSurface = forge.getBoolean(
-                "skipClientRelightNonSurface", CAT_ENGINE, skipClientRelightNonSurface,
-                "Skips vanilla client resetRelightChecks on full chunks in non-surface dimensions when Alfheim is absent.");
-        enableFastEntityUnload = forge.getBoolean(
-                "enableFastEntityUnload", CAT_ENGINE, enableFastEntityUnload,
-                "Uses O(n+m) set-based removal instead of O(n*m) ArrayList.removeAll during client entity unloads.");
-
-        String dlRaw = forge.getString(
-                "dynamicLightMode", CAT_QUALITY, dynamicLightMode.name(),
-                "GPU dynamic lighting mode: OFF, FAST, REALTIME",
-                new String[]{"OFF", "FAST", "REALTIME"});
-        dynamicLightMode = parseEnum(DynamicLightMode.class, dlRaw, DynamicLightMode.FAST);
-
-        maxDynamicLights = forge.getInt(
-                "maxDynamicLights", CAT_QUALITY, maxDynamicLights, MIN_DYNAMIC_LIGHTS, MAX_DYNAMIC_LIGHTS,
-                "Maximum active GPU dynamic light sources.");
-        enableFastClouds = forge.getBoolean(
-                "enableFastClouds", CAT_QUALITY, enableFastClouds,
-                "Uses static greedy-meshed cloud VBO instead of rebuilding cloud quads every frame.");
-        enableFastWeather = forge.getBoolean(
-                "enableFastWeather", CAT_QUALITY, enableFastWeather,
-                "Uses cached, frustum-culled, batched rain and snow rendering.");
-        enableCustomFog = forge.getBoolean(
-                "enableCustomFog", CAT_QUALITY, enableCustomFog,
-                "Enables configurable distance and density fog controls.");
-        fogStartChunks = forge.getInt(
-                "fogStartChunks", CAT_QUALITY, fogStartChunks, MIN_FOG_START_CHUNKS, MAX_FOG_START_CHUNKS,
-                "Fog start distance in chunks from the player (0 = Auto/Vanilla).");
-        fogDensity = forge.getFloat(
-                "fogDensity", CAT_QUALITY, fogDensity, MIN_FOG_DENSITY, MAX_FOG_DENSITY,
-                "Multiplier for fog curve density/steepness.");
-        enableAtmosphericFog = forge.getBoolean(
-                "enableAtmosphericFog", CAT_QUALITY, enableAtmosphericFog,
-                "Modulates fog subtly during rain, snow, and deep underground caves.");
-
-        enableDynamicFps = forge.getBoolean(
-                "enableDynamicFps", CAT_POWER, enableDynamicFps,
-                "Throttles FPS when window is unfocused or minimized.");
-        unfocusedMaxFps = forge.getInt(
-                "unfocusedMaxFps", CAT_POWER, unfocusedMaxFps, MIN_UNFOCUSED_FPS, MAX_UNFOCUSED_FPS,
-                "FPS cap while window is unfocused (0 = OFF).");
-        minimizedMaxFps = forge.getInt(
-                "minimizedMaxFps", CAT_POWER, minimizedMaxFps, MIN_MINIMIZED_FPS, MAX_MINIMIZED_FPS,
-                "FPS cap while window is minimized (0 = OFF).");
-        pauseAnimationsWhenUnfocused = forge.getBoolean(
-                "pauseAnimationsWhenUnfocused", CAT_POWER, pauseAnimationsWhenUnfocused,
-                "Pauses texture animations while window is unfocused.");
-
-        String fpsRaw = forge.getString(
-                "fpsDisplayMode", CAT_EXTRA, fpsDisplayMode.name(),
-                "On-screen FPS HUD mode: OFF, SIMPLE, ADVANCED",
-                new String[]{"OFF", "SIMPLE", "ADVANCED"});
-        fpsDisplayMode = parseEnum(FpsDisplayMode.class, fpsRaw, FpsDisplayMode.OFF);
-        enableZoom = forge.getBoolean(
-                "enableZoom", CAT_EXTRA, enableZoom,
-                "Enables configurable camera zoom keybind.");
-        zoomDivisor = forge.getFloat(
-                "zoomDivisor", CAT_EXTRA, zoomDivisor, MIN_ZOOM_DIVISOR, MAX_ZOOM_DIVISOR,
-                "Base zoom magnification divisor.");
-        zoomSmooth = forge.getBoolean(
-                "zoomSmooth", CAT_EXTRA, zoomSmooth,
-                "Smoothly interpolates FOV when toggling zoom.");
-        zoomScroll = forge.getBoolean(
-                "zoomScroll", CAT_EXTRA, zoomScroll,
-                "Allows adjusting zoom level with the mouse wheel.");
-        zoomCinematic = forge.getBoolean(
-                "zoomCinematic", CAT_EXTRA, zoomCinematic,
-                "Enables cinematic smooth camera while zooming.");
-        zoomHideHand = forge.getBoolean(
-                "zoomHideHand", CAT_EXTRA, zoomHideHand,
-                "Hides the first-person hand/item while zooming.");
-        suppressReplacedModsNotice = forge.getBoolean(
-                "suppressReplacedModsNotice", CAT_EXTRA, suppressReplacedModsNotice,
-                "Suppresses the startup notice listing mods replaced by built-in features.");
-
-        enableCtm = forge.getBoolean(
-                "enableCtm", CAT_FEATURES, enableCtm,
-                "Enables OptiFine/MCPatcher Connected Textures evaluated during chunk meshing.");
-        String bgRaw = forge.getString(
-                "betterGrassMode", CAT_FEATURES, betterGrassMode.name(),
-                "Better Grass mode: OFF, FAST, FANCY",
-                new String[]{"OFF", "FAST", "FANCY"});
-        betterGrassMode = parseEnum(BetterGrassMode.class, bgRaw, BetterGrassMode.OFF);
-        enableBetterSnow = forge.getBoolean(
-                "enableBetterSnow", CAT_FEATURES, enableBetterSnow,
-                "Renders snow layers under compatible partial blocks adjacent to snow.");
-        enableCustomSky = forge.getBoolean(
-                "enableCustomSky", CAT_FEATURES, enableCustomSky,
-                "Enables OptiFine Custom Sky layers.");
-        enableCustomColormaps = forge.getBoolean(
-                "enableCustomColormaps", CAT_FEATURES, enableCustomColormaps,
-                "Enables OptiFine Custom Colormaps.");
-        enableCem = forge.getBoolean(
-                "enableCem", CAT_FEATURES, enableCem,
-                "Enables OptiFine Custom Entity Models.");
-        enableRandomEntities = forge.getBoolean(
-                "enableRandomEntities", CAT_FEATURES, enableRandomEntities,
-                "Enables OptiFine Random Entities textures.");
-        enableEmissiveTextures = forge.getBoolean(
-                "enableEmissiveTextures", CAT_FEATURES, enableEmissiveTextures,
-                "Enables OptiFine Emissive Textures (*_e.png fullbright overlays).");
+    public static float sanitizeManualBudget(float value, float maxMs) {
+        if (Float.isNaN(value) || Float.isInfinite(value) || value <= 0.0f) {
+            return 0.0f;
+        }
+        return Math.max(MIN_NONZERO_MANUAL_BUDGET_MS, Math.min(maxMs, value));
     }
 
-    private void writeToForge(Configuration forge) {
-        forge.get(CAT_ENGINE, "hardwareInitialized", false).set(hardwareInitialized);
-        forge.get(CAT_ENGINE, "vramPreset", VramPreset.AUTO.name()).set(vramPreset.name());
-        forge.get(CAT_ENGINE, "meshingThreads", 0).set(meshingThreads);
-        forge.get(CAT_ENGINE, "enableFastTesrBatching", true).set(enableFastTesrBatching);
-        forge.get(CAT_ENGINE, "enableSmartAnimations", true).set(enableSmartAnimations);
-        forge.get(CAT_ENGINE, "enableCaveCulling", true).set(enableCaveCulling);
-        forge.get(CAT_ENGINE, "enableCircularRenderDistance", true).set(enableCircularRenderDistance);
-        forge.get(CAT_ENGINE, "enableFogCulling", true).set(enableFogCulling);
-        forge.get(CAT_ENGINE, "enableFastParticles", true).set(enableFastParticles);
-        forge.get(CAT_ENGINE, "enableF3Overlay", true).set(enableF3Overlay);
-        forge.get(CAT_ENGINE, "skipClientRelightNonSurface", false).set(skipClientRelightNonSurface);
-        forge.get(CAT_ENGINE, "enableFastEntityUnload", true).set(enableFastEntityUnload);
-
-        forge.get(CAT_QUALITY, "dynamicLightMode", DynamicLightMode.FAST.name()).set(dynamicLightMode.name());
-        forge.get(CAT_QUALITY, "maxDynamicLights", 32).set(maxDynamicLights);
-        forge.get(CAT_QUALITY, "enableFastClouds", true).set(enableFastClouds);
-        forge.get(CAT_QUALITY, "enableFastWeather", true).set(enableFastWeather);
-        forge.get(CAT_QUALITY, "enableCustomFog", true).set(enableCustomFog);
-        forge.get(CAT_QUALITY, "fogStartChunks", 0).set(fogStartChunks);
-        forge.get(CAT_QUALITY, "fogDensity", 1.0f).set(fogDensity);
-        forge.get(CAT_QUALITY, "enableAtmosphericFog", true).set(enableAtmosphericFog);
-
-        forge.get(CAT_POWER, "enableDynamicFps", true).set(enableDynamicFps);
-        forge.get(CAT_POWER, "unfocusedMaxFps", 15).set(unfocusedMaxFps);
-        forge.get(CAT_POWER, "minimizedMaxFps", 5).set(minimizedMaxFps);
-        forge.get(CAT_POWER, "pauseAnimationsWhenUnfocused", true).set(pauseAnimationsWhenUnfocused);
-
-        forge.get(CAT_EXTRA, "fpsDisplayMode", FpsDisplayMode.OFF.name()).set(fpsDisplayMode.name());
-        forge.get(CAT_EXTRA, "enableZoom", true).set(enableZoom);
-        forge.get(CAT_EXTRA, "zoomDivisor", 4.0f).set(zoomDivisor);
-        forge.get(CAT_EXTRA, "zoomSmooth", true).set(zoomSmooth);
-        forge.get(CAT_EXTRA, "zoomScroll", true).set(zoomScroll);
-        forge.get(CAT_EXTRA, "zoomCinematic", true).set(zoomCinematic);
-        forge.get(CAT_EXTRA, "zoomHideHand", true).set(zoomHideHand);
-        forge.get(CAT_EXTRA, "suppressReplacedModsNotice", false).set(suppressReplacedModsNotice);
-
-        forge.get(CAT_FEATURES, "enableCtm", true).set(enableCtm);
-        forge.get(CAT_FEATURES, "betterGrassMode", BetterGrassMode.OFF.name()).set(betterGrassMode.name());
-        forge.get(CAT_FEATURES, "enableBetterSnow", false).set(enableBetterSnow);
-        forge.get(CAT_FEATURES, "enableCustomSky", true).set(enableCustomSky);
-        forge.get(CAT_FEATURES, "enableCustomColormaps", true).set(enableCustomColormaps);
-        forge.get(CAT_FEATURES, "enableCem", true).set(enableCem);
-        forge.get(CAT_FEATURES, "enableRandomEntities", true).set(enableRandomEntities);
-        forge.get(CAT_FEATURES, "enableEmissiveTextures", true).set(enableEmissiveTextures);
+    private static int clampInt(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
     }
 
-    private static <E extends Enum<E>> E parseEnum(Class<E> type, String raw, E fallback) {
-        if (raw == null || raw.isBlank()) {
+    private static float clampFloat(float value, float min, float max, float fallback) {
+        if (Float.isNaN(value) || Float.isInfinite(value)) {
             return fallback;
         }
-        try {
-            return Enum.valueOf(type, raw.trim().toUpperCase(Locale.ROOT));
-        } catch (IllegalArgumentException ignored) {
-            return fallback;
-        }
+        return Math.max(min, Math.min(max, value));
     }
 }

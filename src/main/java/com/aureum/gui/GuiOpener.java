@@ -12,6 +12,17 @@ public final class GuiOpener {
     private GuiOpener() {
     }
 
+    public static void registerTheme() {
+        if (!Loader.isModLoaded("x4ui")) {
+            return;
+        }
+        try {
+            ScreenBridge.registerTheme();
+        } catch (Throwable t) {
+            AureumMod.LOGGER.warn("Failed to register Aureum UI theme", t);
+        }
+    }
+
     public static boolean tryOpenVideoSettings(Minecraft mc, GuiScreen parent) {
         if (!Loader.isModLoaded("x4ui")) {
             return false;
@@ -35,14 +46,19 @@ public final class GuiOpener {
                 return null;
             }
             return ScreenBridge.createCompatibilityScreen(parent, incompatible, replaced);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            AureumMod.LOGGER.error("Failed to create Aureum compatibility screen", t);
             return null;
         }
     }
 
     private static final class ScreenBridge {
+        static void registerTheme() {
+            com.x4yi.x4ui.client.gui.utils.ThemeRegistry.registerTheme("aureum:dark", UiTheme.INSTANCE);
+        }
+
         static void openVideoSettings(Minecraft mc, GuiScreen parent) {
-            mc.displayGuiScreen(new VideoSettingsScreen(parent));
+            com.x4yi.x4ui.client.gui.utils.GuiBuilder.open(new VideoSettingsScreen(parent));
         }
 
         static GuiScreen createCompatibilityScreen(
